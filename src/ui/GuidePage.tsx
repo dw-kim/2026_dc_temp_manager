@@ -1,0 +1,425 @@
+import { useEffect, useRef, useState } from 'react'
+import { CATALOG, RACK_LIMIT_KW, RACK_U, checkFit, rackKw, uLabel, type EquipType, type Layout } from '../model/equipment'
+import { HALLS, LIMITS, RACKS } from '../model/layout'
+import { addDevices, newDevice, type FieldResult } from '../sim/analysis'
+import { analyze, changeLayout, currentHall, planPlacement, useApp, type SitePick } from '../store'
+import { EQUIP, INLET, signed, inletStatus } from './format'
+import { FloorMap, RackElevation } from './maps'
+import { JobStatus, Legend, Panel, Segmented, StatusIcon, TabPanel, useJob } from './parts'
+
+type Mode = 'new' | 'layout' | 'manual'
+const TYPES = Object.values(CATALOG)
+
+export function GuidePage() {
+  const [mode, setMode] = useState<Mode>('new')
+  const [util, setUtil] = useState(80)
+  return (
+    <div className="page fit">
+      <div className="row-filter">
+        <Segmented label="작업" value={mode} onChange={setMode} options={[['new', '신규 장비 위치 추천'], ['layout', '기존 장비 재배치'], ['manual', '직접 실장해 보기']]} />
+        <label className="inline">
+          계획 부하
+          <select value={util} onChange={(e) => setUtil(+e.target.value)}>
+            {[50, 65, 80, 100].map((u) => <option key={u} value={u}>{u}%</option>)}
+          </select>
+        </label>
+        <span className="muted">모든 장비가 이 사용률로 돌 때의 정상상태 온도로 비교합니다.</span>
+      </div>
+      {mode === 'new' && <NewEquipment key={util} util={util / 100} />}
+      {mode === 'layout' && <Rearrange key={util} util={util / 100} />}
+      {mode === 'manual' && <Manual util={util / 100} />}
+    </div>
+  )
+}
+
+export function Compare({ before, after, labels = ['현재', '적용 후'] }: { before: FieldResult; after: FieldResult; labels?: [string, string] }) {
+  const over = (f: FieldResult) => Array.from(f.rackMax).filter((v) => v > LIMITS.recHigh).length
+  const rows: [string, string, string, string][] = [
+    ['최고 흡기온도', `${before.maxInlet.toFixed(1)}°C (${RACKS[before.hottest].id})`, `${after.maxInlet.toFixed(1)}°C (${RACKS[after.hottest].id})`, `${signed(after.maxInlet - before.maxInlet)}°C`],
+    ['권장 상한 초과 랙', `${over(before)}개`, `${over(after)}개`, signed(over(after) - over(before), 0)],
+    ['IT 전력', `${before.energy.it.toFixed(0)}kW`, `${after.energy.it.toFixed(0)}kW`, `${signed(after.energy.it - before.energy.it, 0)}kW`],
+    ['냉방 전력', `${before.energy.cooling.toFixed(1)}kW`, `${after.energy.cooling.toFixed(1)}kW`, `${signed(after.energy.cooling - before.energy.cooling)}kW`],
+    ['PUE', before.energy.pue.toFixed(3), after.energy.pue.toFixed(3), signed(after.energy.pue - before.energy.pue, 3)],
+  ]
+  return (
+    <table className="compare">
+      <thead><tr><th /><th>{labels[0]}</th><th>{labels[1]}</th><th>차이</th></tr></thead>
+      <tbody>{rows.map((r) => <tr key={r[0]}>{r.map((c, i) => <td key={i}>{c}</td>)}</tr>)}</tbody>
+    </table>
+  )
+}
+
+/** 표를 열지 않아도 보이는 한 줄 요약 */
+export function Change({ before, after }: { before: FieldResult; after: FieldResult }) {
+  return (
+    <p>
+      최고 흡기 {before.maxInlet.toFixed(1)} → <StatusIcon s={inletStatus(after.maxInlet)} /> <b>{after.maxInlet.toFixed(1)}°C</b>, 냉방 전력 {before.energy.cooling.toFixed(0)} → <b>{after.energy.cooling.toFixed(0)}kW</b>
+    </p>
+  )
+}
+
+function Verdict({ before, after: f }: { before: FieldResult; after: FieldResult }) {
+  const s = inletStatus(f.maxInlet)
+  const already = before.maxInlet > LIMITS.recHigh
+  return (
+    <p className="verdict">
+      <StatusIcon s={s} />
+      {s === 'good'
+        ? '적용 후 모든 랙이 권장 범위 안에 있습니다.'
+        : `적용 후 ${RACKS[f.hottest].id}의 흡기온도가 ${f.maxInlet.toFixed(1)}°C로 권장 상한 ${LIMITS.recHigh}°C를 넘습니다. ${already ? '적용 전에도 넘던 상태이니' : '새로 넘게 되니'} 재배치와 함께 풍량 증가나 냉복도 밀폐를 검토하세요.`}
+    </p>
+  )
+}
+
+// ── 신규 장비 ────────────────────────────────────────────────
+function NewEquipment({ util }: { util: number }) {
+  const current = useApp((s) => s.hall)
+  const [type, setType] = useState<EquipType>('gpu')
+  const [qty, setQty] = useState(4)
+  const [scope, setScope] = useState<'site' | 'hall'>('site')
+  const [shown, setShown] = useState(0)
+  const [view, setView] = useState<'map' | 'rank' | 'after'>('map')
+  const [applied, setApplied] = useState(false)
+  const job = useJob(async (p, t: EquipType, n: number, halls: number[]) => {
+    const r = await planPlacement(halls, t, n, util, p)
+    setShown(r.picks[0]?.hall ?? halls[0])
+    return r
+  })
+  const plan = job.result
+  const s = CATALOG[type]
+  const at = plan?.halls.find((h) => h.hall === shown)
+  const where = (o: SitePick) => `${HALLS[o.hall].id} ${RACKS[o.rack].id} ${uLabel(o.u, CATALOG[plan!.type].u)}`
+  const apply = () => {
+    for (const { hall, count, plan: p } of plan!.halls)
+      if (count) changeLayout(hall, addDevices(useApp.getState().halls[hall].snap.layout, plan!.type, p.picks.slice(0, count)))
+    setApplied(true)
+  }
+  return (
+    <div className="grid-guide">
+      <Panel title="추가할 장비">
+        <div className="body">
+        <div className="form">
+          <label>
+            장비
+            <select value={type} onChange={(e) => setType(e.target.value as EquipType)}>
+              {TYPES.map((t) => <option key={t.type} value={t.type}>{t.name} ({t.kw}kW)</option>)}
+            </select>
+          </label>
+          <label>
+            수량
+            <select value={qty} onChange={(e) => setQty(+e.target.value)}>
+              {[1, 2, 4, 8, 16].map((n) => <option key={n}>{n}</option>)}
+            </select>
+          </label>
+          <label>
+            찾을 범위
+            <select value={scope} onChange={(e) => setScope(e.target.value as 'site' | 'hall')}>
+              <option value="site">데이터센터 전체</option>
+              <option value="hall">{HALLS[current].id}만</option>
+            </select>
+          </label>
+          <p className="muted">
+            {s.u}U 연속 공간과 랙 정격 {RACK_LIMIT_KW}kW 한도를 지키는 자리 중, 흡기온도와 전력에 여유가 있는 랙을 추려 비교합니다.
+          </p>
+          <button
+            className="primary" disabled={job.busy}
+            onClick={() => { setApplied(false); void job.run(type, qty, scope === 'site' ? HALLS.map((h) => h.index) : [current]) }}
+          >
+            최적 위치 찾기
+          </button>
+          <JobStatus job={job} />
+        </div>
+        {plan && (
+          <>
+            <div className="bar">
+              <h3>배치 순서</h3>
+              <button className="primary" disabled={applied || !plan.picks.length} onClick={apply}>{applied ? '반영됨' : '가상 데이터센터에 반영'}</button>
+            </div>
+            {plan.unplaced > 0 && <p className="error">{plan.unplaced}대는 들어갈 자리가 없습니다.</p>}
+            <ol className="steps">
+              {plan.picks.map((o, i) => (
+                <li key={i}>
+                  <b>{where(o)}</b>
+                  <span>랙 흡기 {o.rackInlet.toFixed(1)}°C, {o.reasons.join(', ')}</span>
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
+        </div>
+      </Panel>
+      {plan && at ? (
+        <TabPanel label="추천 결과" value={view} onChange={setView} options={[['map', '평면도'], ['rank', '순위와 근거'], ['after', '배치 후 효과']]}>
+          <div className="bar">
+            {plan.halls.length > 1 && view !== 'rank' && (
+              <Segmented label="홀" value={shown} onChange={setShown} options={plan.halls.map((h) => [h.hall, h.count ? `${HALLS[h.hall].id} (${h.count}대)` : HALLS[h.hall].id])} />
+            )}
+            {view === 'map' && <Legend scale={INLET} label="흡기" />}
+            {view === 'rank' && <p className="muted">열 해석 {plan.evaluated}회로 비교한 결과입니다.</p>}
+          </div>
+          {view === 'map' && (
+            <>
+              <div className="grow">
+                <FloorMap
+                  values={at.plan.rackIfPlaced} scale={INLET}
+                  badges={new Map(plan.ranking.flatMap((o, i) => (o.hall === shown ? [[o.rack, String(i + 1)] as const] : [])))}
+                  describe={(r) => (Number.isFinite(at.plan.rackIfPlaced[r]) ? `${RACKS[r].id}에 배치 시 랙 흡기 ${at.plan.rackIfPlaced[r].toFixed(1)}°C` : `${RACKS[r].id}: 공간·전력이 부족하거나 여유가 적어 비교에서 제외`)}
+                />
+              </div>
+              <p className="muted">장비 한 대를 넣었을 때 그 랙의 흡기온도입니다. –로 표시한 랙은 공간·전력이 부족하거나 여유가 적어 비교하지 않았습니다.</p>
+            </>
+          )}
+          {view === 'rank' && (
+            <table>
+              <thead><tr><th>순위</th><th>위치</th><th>랙 흡기</th><th>홀 최고</th><th>근거</th></tr></thead>
+              <tbody>
+                {[...plan.ranking, ...(plan.worst ? [plan.worst] : [])].map((o, i) => (
+                  <tr key={`${o.hall}-${o.rack}`}>
+                    <td>{o === plan.worst ? '피할 곳' : i + 1}</td><td>{where(o)}</td><td>{o.rackInlet.toFixed(1)}°C</td><td>{o.roomMax.toFixed(1)}°C</td>
+                    <td className="wrap">{o.reasons.join(', ')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {view === 'after' && (at.count > 0 ? (
+            <>
+              <h3>{HALLS[shown].id}에 {at.count}대를 배치한 뒤</h3>
+              <Compare before={at.plan.before} after={at.after} />
+              <Verdict before={at.plan.before} after={at.after} />
+            </>
+          ) : (
+            <p className="muted">{HALLS[shown].id}에는 배치하지 않습니다. 다른 홀이 더 유리합니다.</p>
+          ))}
+        </TabPanel>
+      ) : (
+        <Panel title="추천 결과"><p className="empty">장비와 수량을 고르고 최적 위치 찾기를 누르세요. 후보 랙마다 실제로 열 해석을 돌려 비교합니다.</p></Panel>
+      )}
+    </div>
+  )
+}
+
+// ── 재배치 ───────────────────────────────────────────────────
+function Rearrange({ util }: { util: number }) {
+  const [steps, setSteps] = useState(5)
+  const [view, setView] = useState<'map' | 'table'>('map')
+  const [applied, setApplied] = useState(false)
+  const hall = useApp((s) => s.hall)
+  const job = useJob((p, n: number) => analyze(hall, 'layout', [n, util], p))
+  const plan = job.result
+  return (
+    <div className="grid-guide">
+      <Panel title="재배치 제안">
+        <div className="body">
+        <div className="form">
+          <label>
+            최대 작업 수
+            <select value={steps} onChange={(e) => setSteps(+e.target.value)}>
+              {[3, 5, 8, 12].map((n) => <option key={n}>{n}</option>)}
+            </select>
+          </label>
+          <p className="muted">{HALLS[hall].id}에서 가장 뜨거운 랙부터 장비 이동과 블랭킹 패널 설치를 비교해 효과가 큰 순서로 고릅니다.</p>
+          <button className="primary" disabled={job.busy} onClick={() => { setApplied(false); void job.run(steps) }}>재배치안 만들기</button>
+          <JobStatus job={job} />
+        </div>
+        {plan && (
+          <>
+            <div className="bar">
+              <h3>작업 순서</h3>
+              {plan.steps.length > 0 && (
+                <button className="primary" disabled={applied} onClick={() => { changeLayout(hall, plan.after.layout); setApplied(true) }}>
+                  {applied ? '반영됨' : '이 홀에 반영'}
+                </button>
+              )}
+            </div>
+            {plan.steps.length === 0 && <p className="empty">온도를 눈에 띄게 낮추는 작업을 찾지 못했습니다.</p>}
+            <ol className="steps">
+              {plan.steps.map((s, i) => (
+                <li key={i}>
+                  <b>{s.text}</b>
+                  <span>
+                    작업 후 홀 최고 흡기 {s.roomMax.toFixed(1)}°C ({signed(-s.gain)}°C)
+                    {s.deviceT && `, 옮긴 장비 ${s.deviceT[0].toFixed(1)} → ${s.deviceT[1].toFixed(1)}°C`}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
+        </div>
+      </Panel>
+      {plan ? (
+        <TabPanel label="재배치 효과" value={view} onChange={setView} options={[['map', '평면도 비교'], ['table', '수치 비교']]}>
+          {view === 'map' ? (
+            <>
+              <div className="bar"><Change before={plan.before} after={plan.after} /><Legend scale={INLET} label="흡기" /></div>
+              <div className="pair grow">
+                <figure><figcaption>현재</figcaption><FloorMap values={plan.before.rackMax} scale={INLET} /></figure>
+                <figure><figcaption>적용 후</figcaption><FloorMap values={plan.after.rackMax} scale={INLET} /></figure>
+              </div>
+            </>
+          ) : (
+            <>
+              <Compare before={plan.before} after={plan.after} />
+              <Verdict before={plan.before} after={plan.after} />
+              <p className="muted">열 해석 {plan.evaluated}회로 비교한 결과입니다. 작업을 하나씩 고르는 방식이라 이론적 최적해는 아닐 수 있습니다.</p>
+            </>
+          )}
+        </TabPanel>
+      ) : (
+        <Panel title="재배치 효과"><p className="empty">재배치안 만들기를 누르면 작업 순서와 단계별 온도 변화를 계산합니다. 10초 정도 걸립니다.</p></Panel>
+      )}
+    </div>
+  )
+}
+
+/** 추가·이동했거나 온도가 0.5°C 이상 달라진 장비 */
+function DeviceChanges({ before, after }: { before: FieldResult; after: FieldResult }) {
+  const old = new Map(before.layout.devices.map((d, i) => [d.id, { d, t: before.deviceT[i] }]))
+  const rows = after.layout.devices
+    .map((d, i) => {
+      const o = old.get(d.id)
+      const t = after.deviceT[i]
+      const moved = !o || o.d.rack !== d.rack || o.d.u !== d.u
+      return { d, t, o, moved, diff: o ? t - o.t : 0 }
+    })
+    .filter((r) => r.moved || Math.abs(r.diff) >= 0.5)
+    .sort((a, b) => Number(b.moved) - Number(a.moved) || Math.abs(b.diff) - Math.abs(a.diff))
+  if (!rows.length) return null
+  const at = (d: { rack: number; u: number }, h: number) => `${RACKS[d.rack].id} ${uLabel(d.u, h)}`
+  return (
+    <>
+      <h3>장비 온도 변화</h3>
+      <div className="scroll grow">
+        <table>
+          <thead><tr><th>장비</th><th>위치</th><th>변경 전</th><th>변경 후</th><th>차이</th></tr></thead>
+          <tbody>
+            {rows.map(({ d, t, o, moved, diff }) => {
+              const s = CATALOG[d.type]
+              return (
+                <tr key={d.id}>
+                  <td>{d.id} {s.name}</td>
+                  <td>{o && moved ? `${at(o.d, s.u)} → ` : ''}{at(d, s.u)}</td>
+                  <td>{o ? `${o.t.toFixed(1)}°C` : '신규'}</td>
+                  <td>{t.toFixed(1)}°C</td>
+                  <td><b>{o ? `${signed(diff)}°C` : '–'}</b></td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
+  )
+}
+
+// ── 직접 실장 ────────────────────────────────────────────────
+function Manual({ util }: { util: number }) {
+  const hall = useApp((s) => s.hall)
+  const rack = useApp((s) => s.rack)
+  const selectRack = useApp((s) => s.selectRack)
+  const [base, setBase] = useState<Layout>(() => currentHall().snap.layout)
+  const [draft, setDraft] = useState<Layout>(base)
+  const [tool, setTool] = useState<EquipType>('gpu')
+  const [sel, setSel] = useState<string | null>(null)
+  const [msg, setMsg] = useState('')
+  const [view, setView] = useState<'map' | 'table'>('map')
+  const [res, setRes] = useState<{ before: FieldResult; after: FieldResult } | null>(null)
+  const [error, setError] = useState('')
+  const seq = useRef(0)
+
+  useEffect(() => {
+    const id = ++seq.current
+    setError('')
+    Promise.all([analyze(hall, 'evaluate', [{ layout: base, planUtil: util }]), analyze(hall, 'evaluate', [{ layout: draft, planUtil: util }])])
+      .then(([before, after]) => id === seq.current && setRes({ before, after }))
+      .catch((e) => id === seq.current && setError(String(e)))
+  }, [hall, base, draft, util])
+
+  const selected = draft.devices.find((d) => d.id === sel)
+  const dirty = draft !== base
+  // 결과가 도착하기 전에는 이전 배치의 장비 온도를 새 배치에 잘못 대응시키지 않는다
+  const fresh = res && res.after.layout.devices.length === draft.devices.length && res.after.layout.devices.every((d, i) => d.id === draft.devices[i].id)
+
+  /** 누른 U를 장비 안에 포함하면서 들어갈 수 있는 위치를 찾는다 */
+  const place = (u: number) => {
+    const type = selected?.type ?? tool
+    const h = CATALOG[type].u
+    const starts = Array.from({ length: h }, (_, k) => u - k).filter((v) => v >= 1 && v + h - 1 <= RACK_U)
+    const at = starts.find((v) => !checkFit(draft, type, rack, v, selected?.id))
+    if (at === undefined) {
+      setMsg(`${CATALOG[type].name}: ${checkFit(draft, type, rack, starts[0] ?? u, selected?.id)}`)
+      return
+    }
+    setMsg('')
+    if (selected) {
+      setDraft({ ...draft, devices: draft.devices.map((d) => (d.id === selected.id ? { ...d, rack, u: at } : d)) })
+      setSel(null)
+    } else setDraft({ ...draft, devices: [...draft.devices, newDevice(draft, type, rack, at)] })
+  }
+
+  return (
+    <div className="grid-guide">
+      <Panel title={`${RACKS[rack].id} 실장도`} aside={<Legend scale={EQUIP} label="장비" />}>
+        <div className="split grow">
+          <RackElevation
+            layout={draft} rack={rack} deviceT={fresh ? res.after.deviceT : undefined}
+            selected={sel} onSelect={(d) => { setSel(d.id === sel ? null : d.id); setMsg('') }} onSlot={place}
+          />
+          <div className="form">
+            {selected ? (
+              <>
+                <p><b>{selected.id}</b><br />{CATALOG[selected.type].name}<br />{RACKS[selected.rack].id} {uLabel(selected.u, CATALOG[selected.type].u)}</p>
+                <p className="muted">빈 자리를 누르면 옮깁니다. 평면도에서 다른 랙을 먼저 골라도 됩니다.</p>
+                <button onClick={() => { setDraft({ ...draft, devices: draft.devices.filter((d) => d.id !== sel) }); setSel(null) }}>장비 빼기</button>
+                <button onClick={() => setSel(null)}>선택 해제</button>
+              </>
+            ) : (
+              <>
+                <label>
+                  추가할 장비
+                  <select value={tool} onChange={(e) => setTool(e.target.value as EquipType)}>
+                    {TYPES.map((t) => <option key={t.type} value={t.type}>{t.name} ({t.kw}kW)</option>)}
+                  </select>
+                </label>
+                <p className="muted">빈 자리를 누르면 추가하고, 장비를 누르면 옮기거나 뺄 수 있습니다.</p>
+              </>
+            )}
+            <label className="check">
+              <input type="checkbox" checked={draft.blanking[rack]} onChange={(e) => setDraft({ ...draft, blanking: draft.blanking.map((b, r) => (r === rack ? e.target.checked : b)) })} />
+              블랭킹 패널
+            </label>
+            <p className="muted">정격 {rackKw(draft, rack).toFixed(1)} / {RACK_LIMIT_KW}kW</p>
+            {msg && <p className="error" role="alert">{msg}</p>}
+            <button className="primary" disabled={!dirty} onClick={() => { changeLayout(hall, draft); setBase(draft) }}>이 홀에 반영</button>
+            <button disabled={!dirty} onClick={() => { setDraft(base); setSel(null) }}>되돌리기</button>
+          </div>
+        </div>
+      </Panel>
+      <TabPanel label="예상 결과" value={view} onChange={setView} options={[['map', '예상 흡기온도'], ['table', '변경 전후 비교']]}>
+        {error && <p className="error">계산에 실패했습니다. ({error})</p>}
+        {!res ? (
+          !error && <p className="empty">계산 중입니다.</p>
+        ) : view === 'map' ? (
+          <>
+            <div className="bar">
+              <p>
+                {RACKS[rack].id} 최고 흡기 <b>{res.after.rackMax[rack].toFixed(1)}°C</b> (변경 전보다 {signed(res.after.rackMax[rack] - res.before.rackMax[rack])}°C)
+              </p>
+              <Legend scale={INLET} label="흡기" />
+            </div>
+            <div className="grow">
+              <FloorMap values={res.after.rackMax} scale={INLET} selected={rack} onSelect={selectRack}
+                describe={(r) => `${RACKS[r].id} ${res.before.rackMax[r].toFixed(1)} → ${res.after.rackMax[r].toFixed(1)}°C`} />
+            </div>
+          </>
+        ) : (
+          <>
+            <Compare before={res.before} after={res.after} labels={['변경 전', '변경 후']} />
+            <DeviceChanges before={res.before} after={res.after} />
+          </>
+        )}
+      </TabPanel>
+    </div>
+  )
+}
