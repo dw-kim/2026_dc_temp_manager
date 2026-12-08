@@ -1,5 +1,5 @@
 /**
- * 데이터센터 배치. 같은 구조의 전산홀 여러 개로 이루어지며, 홀끼리는 공기가 섞이지 않는다.
+ * 데이터센터 배치. 같은 구조의 전산홀이 한 층에 8개씩 있고, 4개가 한 구역을 이룬다. 홀끼리 섞이는 공기는 계산하지 않는다.
  * 격자 단위는 바닥 타일 한 장(0.6m)이고, 열 해석·2D 평면도·3D 트윈이 모두 이 파일의 좌표를 공유한다.
  *
  *   x: 열(row) 방향, y: 높이, z: 통로를 가로지르는 방향
@@ -7,16 +7,42 @@
 export type HallProfile = 'general' | 'cloud' | 'ai' | 'storage'
 export interface HallDef {
   index: number
+  /** 있는 층. 1층은 사무실이라 2층부터다. */
+  level: number
+  /** 층 안의 구역. 0은 건물 앞쪽 A구역, 1은 뒤쪽 B구역. 한 구역의 홀들은 벽 없이 이어진다. */
+  area: number
   id: string
   name: string
   profile: HallProfile
 }
-export const HALLS: HallDef[] = [
-  { index: 0, id: '1홀', name: '일반 업무', profile: 'general' },
-  { index: 1, id: '2홀', name: '클라우드', profile: 'cloud' },
-  { index: 2, id: '3홀', name: 'AI·고밀도', profile: 'ai' },
-  { index: 3, id: '4홀', name: '스토리지', profile: 'storage' },
+const PROFILE_NAME: Record<HallProfile, string> = { general: '일반 업무', cloud: '클라우드', ai: 'AI·고밀도', storage: '스토리지' }
+
+/** 2층부터 층마다, 왼쪽부터 A구역 4개와 B구역 4개 */
+const FLOOR_HALLS: HallProfile[][] = [
+  ['general', 'cloud', 'ai', 'storage', 'cloud', 'cloud', 'general', 'storage'],
+  ['ai', 'ai', 'cloud', 'storage', 'general', 'storage', 'cloud', 'ai'],
 ]
+export const HALLS_PER_FLOOR = 8
+export const HALLS_PER_AREA = 4
+export const AREAS = ['A구역', 'B구역']
+/** 전산홀이 있는 층. 위층부터 */
+export const HALL_LEVELS = FLOOR_HALLS.map((_, f) => f + 2).reverse()
+export const HALLS: HallDef[] = FLOOR_HALLS.flatMap((list, f) =>
+  list.map((profile, i) => ({
+    index: f * HALLS_PER_FLOOR + i,
+    level: f + 2,
+    area: Math.floor(i / HALLS_PER_AREA),
+    id: `${f * HALLS_PER_FLOOR + i + 1}홀`,
+    name: PROFILE_NAME[profile],
+    profile,
+  })),
+)
+export const hallsOn = (level: number) => HALLS.filter((h) => h.level === level)
+export const hallsIn = (level: number, area: number) => HALLS.filter((h) => h.level === level && h.area === area)
+/** 같은 층 다른 구역의 같은 자리에 있는 홀 */
+export const sameSpotIn = (hall: number, area: number) => hallsIn(HALLS[hall].level, area)[hall % HALLS_PER_AREA].index
+/** 다른 층의 같은 자리에 있는 홀 */
+export const sameSpot = (hall: number, level: number) => hallsOn(level)[hall % HALLS_PER_FLOOR].index
 
 export const DX = 0.6
 export const DY = 0.42

@@ -93,13 +93,28 @@ export function Legend({ scale, label }: { scale: Scale; label: string }) {
   )
 }
 
-/** 오래 걸리는 분석 작업의 실행·진행률·오류 상태 */
-export function useJob<A extends unknown[], R>(fn: (progress: (d: number, l: string) => void, ...a: A) => Promise<R>) {
-  const [st, set] = useState({ busy: false, done: 0, label: '', result: null as R | null, error: null as string | null })
+const kept = new Map<string, unknown>()
+/** 다른 화면에 다녀와도 남는 상태 */
+export function useKept<T>(key: string, init: T) {
+  const [v, set] = useState(() => (kept.has(key) ? (kept.get(key) as T) : init))
+  return [v, (next: T) => {
+    kept.set(key, next)
+    set(next)
+  }] as const
+}
+/** 이 이름으로 시작하는 상태를 버린다 */
+export function forget(...prefixes: string[]) {
+  for (const k of [...kept.keys()]) if (prefixes.some((p) => k.startsWith(p))) kept.delete(k)
+}
+
+/** 오래 걸리는 분석 작업의 실행·진행률·오류 상태. keep을 주면 결과가 다른 화면에 다녀와도 남는다. */
+export function useJob<A extends unknown[], R>(fn: (progress: (d: number, l: string) => void, ...a: A) => Promise<R>, keep?: string) {
+  const [st, set] = useState({ busy: false, done: 0, label: '', result: ((keep && kept.get(keep)) ?? null) as R | null, error: null as string | null })
   const run = async (...a: A) => {
     set((s) => ({ ...s, busy: true, done: 0, label: '준비 중', error: null }))
     try {
       const result = await fn((done, label) => set((s) => ({ ...s, done, label })), ...a)
+      if (keep) kept.set(keep, result)
       set({ busy: false, done: 1, label: '', result, error: null })
     } catch (e) {
       set((s) => ({ ...s, busy: false, error: String(e) }))

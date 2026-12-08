@@ -1,12 +1,21 @@
 import { CRACS } from '../model/layout'
 import { ThermalEngine } from '../sim/engine'
+import type { Layout } from '../model/equipment'
 import { toHistory, type Command, type HistoryPoint, type Snapshot } from './source'
 
-/** 전산홀 하나를 맡는 워커. 시간은 simSource가 전 홀에 같은 폭으로 흘려보낸다. */
-let engine: ThermalEngine
+/** 전산홀 몇 개를 맡는 워커. 시간은 simSource가 전 홀에 같은 폭으로 흘려보낸다. */
+const engines = new Map<number, ThermalEngine>()
+/** 마지막으로 보낸 실장. 장비가 수천 대라 바뀌었을 때만 다시 보낸다. */
+const sent = new Map<number, Layout>()
 
-function snapshot(): Snapshot {
+/** layout이 없으면 직전과 같다는 뜻이다 */
+export type WireSnapshot = Omit<Snapshot, 'layout'> & { layout?: Layout }
+
+function snapshot(hall: number): WireSnapshot {
+  const engine = engines.get(hall)!
   const { s } = engine
+  const layout = sent.get(hall) === s.layout ? undefined : s.layout
+  sent.set(hall, s.layout)
   return {
     t: s.t,
     inletT: Float32Array.from(engine.inletT),
@@ -19,9 +28,9 @@ function snapshot(): Snapshot {
     velocity: engine.velocity(),
     dew: s.dew,
     outdoor: engine.outdoorT(),
-    cracs: CRACS.map((_, c) => ({ supply: s.supplyT[c], ret: engine.returnT[c], heat: engine.cracHeat(c) })),
+    cracs: CRACS.map((_, c) => ({ supply: s.supplyT[c], goal: engine.supplyGoal[c], fan: s.fan[c], ret: engine.returnT[c], heat: engine.cracHeat(c) })),
     controls: s.controls,
-    layout: s.layout,
+    layout,
     energy: engine.energy(),
     compliance: engine.compliance(),
     surging: s.surges.length > 0,
@@ -29,7 +38,8 @@ function snapshot(): Snapshot {
 }
 
 function init(hall: number) {
-  engine = new ThermalEngine(hall)
+  const engine = new ThermalEngine(hall)
+  engines.set(hall, engine)
   // 빈 그래프로 시작하지 않도록 새벽 4시~오전 10시를 미리 계산한다. 최근 1시간은 촘촘하게.
   engine.s.t = 4 * 3600
   const history: HistoryPoint[] = []
@@ -37,27 +47,29 @@ function init(hall: number) {
     engine.step(i < 60 ? 300 : 60)
     history.push(toHistory({ t: engine.s.t, rackMax: Float32Array.from(engine.rackMaxInlet()), energy: engine.energy() }))
   }
-  postMessage({ type: 'ready', history, snap: snapshot() })
+  postMessage({ type: 'ready', hall, history, snap: snapshot(hall) })
 }
 
-type Message = Command | { type: 'init'; hall: number } | { type: 'tick'; adv: number } | { type: 'state'; id: number }
+type Message = { hall: number } & (Command | { type: 'init' } | { type: 'tick'; adv: number } | { type: 'state'; id: number })
 
 onmessage = ({ data }: MessageEvent<Message>) => {
-  if (data.type === 'init') return init(data.hall)
+  const { hall } = data
+  if (data.type === 'init') return init(hall)
+  const engine = engines.get(hall)!
   const { s } = engine
   switch (data.type) {
     case 'tick': {
       const n = Math.ceil(data.adv / 30)
       for (let i = 0; i < n; i++) engine.step(data.adv / n)
-      postMessage({ type: 'tick', snap: snapshot() })
+      postMessage({ type: 'tick', hall, snap: snapshot(hall) })
       return
     }
     case 'state':
-      postMessage({ type: 'state', id: data.id, value: s })
+      postMessage({ type: 'state', hall, id: data.id, value: s })
       return
     case 'controls':
       s.controls = data.value
-      // 시간이 멈춰 있어도 기류는 바로 바뀐다. 온도는 시간이 흐르면서 따라온다.
+      // 밀폐 여부는 바로 기류에 반영하고, 풍량과 온도는 시간이 흐르면서 따라온다
       engine.solveFlow()
       break
     case 'layout':
@@ -69,5 +81,5 @@ onmessage = ({ data }: MessageEvent<Message>) => {
     case 'clearSurge':
       s.surges = []
   }
-  postMessage({ type: 'update', snap: snapshot() })
+  postMessage({ type: 'update', hall, snap: snapshot(hall) })
 }

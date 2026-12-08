@@ -33,7 +33,17 @@ export function AirflowPanel({ side, onSide, picked, onPick, onClear }: Props) {
     setBefore((b) => b ?? snap)
     changeControls(edit)
   }
-  const { guide, flow, temp } = useCooling(change)
+  const { guide, settling, flow, temp } = useCooling(change)
+  /** 묶음의 정지·가동 단추. 하나라도 멈춰 있으면 먼저 모두 가동한다. */
+  const power = (name: string, list: number[]) => {
+    const on = list.every((i) => cracs[i].on)
+    const label = (list.length > 1 ? '모두 ' : '') + (on ? '정지' : '가동')
+    return (
+      <button className={on ? 'power' : 'power off'} aria-label={`${name} ${label}`} onClick={() => change((x) => list.forEach((i) => (x.cracs[i].on = !on)))}>
+        {label}
+      </button>
+    )
+  }
   const pickedName = picked.length === 1 ? CRACS[picked[0]].id : `고른 ${picked.length}대`
 
   return (
@@ -44,21 +54,22 @@ export function AirflowPanel({ side, onSide, picked, onPick, onClear }: Props) {
 
       <div className="gauges whole">
         <div className="row cols"><span /><span /><span>현재</span><span>권장</span></div>
-        <h3>전체 {ALL_CRACS.length}대</h3>
+        <h3>전체 {ALL_CRACS.length}대 {power('홀 전체', ALL_CRACS)}</h3>
         <div className="row"><span>급기 온도</span>{temp('홀 전체', ALL_CRACS)}</div>
         <div className="row"><span>풍량</span>{flow('홀 전체', ALL_CRACS)}</div>
+        {settling}
       </div>
 
       <Segmented label="조절 범위" value={side} onChange={onSide} options={[['left', SIDES.left.name], ['right', SIDES.right.name]]} />
       <div className="gauges">
         {picked.length > 0 && (
           <div className="picked">
-            <h3>{pickedName} <button className="link" onClick={onClear}>선택 해제</button></h3>
+            <h3>{pickedName} {power(pickedName, picked)} <button className="link" onClick={onClear}>선택 해제</button></h3>
             <div className="row"><span>급기 온도</span>{temp(pickedName, picked)}</div>
             <div className="row"><span>풍량</span>{flow(pickedName, picked)}</div>
           </div>
         )}
-        <h3>{SIDES[side].name} {SIDES[side].list.length}대 함께</h3>
+        <h3>{SIDES[side].name} {SIDES[side].list.length}대 함께 {power(SIDES[side].name, SIDES[side].list)}</h3>
         <div className="row"><span>급기 온도</span>{temp(SIDES[side].name, SIDES[side].list)}</div>
         <div className="row"><span>풍량</span>{flow(SIDES[side].name, SIDES[side].list)}</div>
         <div className="bar">
@@ -68,8 +79,8 @@ export function AirflowPanel({ side, onSide, picked, onPick, onClear }: Props) {
         {SIDES[side].list.map((i) => (
           <div key={i} className={picked.includes(i) ? 'row sel' : 'row'}>
             <span className="unit">
-              <input type="checkbox" aria-label={`${CRACS[i].id} 운전`} title="운전" checked={cracs[i].on} onChange={(e) => change((x) => (x.cracs[i].on = e.target.checked))} />
               <button className="link" aria-pressed={picked.includes(i)} onClick={() => onPick(i)}>{CRACS[i].id.replace('CRAC-', '')}호기</button>
+              {power(CRACS[i].id, [i])}
             </span>
             {item === 'flow' ? flow(CRACS[i].id, [i]) : temp(CRACS[i].id, [i])}
           </div>
@@ -83,7 +94,7 @@ export function AirflowPanel({ side, onSide, picked, onPick, onClear }: Props) {
             <br />
             냉각 전력 {before.energy.cooling.toFixed(0)} → <b>{snap.energy.cooling.toFixed(0)}kW</b>
           </p>
-          {speed === 0 && <p>시간이 정지되어 있어 온도는 그대로입니다. 위쪽에서 배속을 고르세요.</p>}
+          {speed === 0 && <p>시간이 정지되어 있어 풍량과 온도는 그대로입니다. 위쪽에서 배속을 고르세요.</p>}
           <div className="actions">
             <button
               onClick={() => {

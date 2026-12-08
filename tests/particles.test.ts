@@ -10,8 +10,7 @@ const field = (edit?: (e: ThermalEngine) => void) => {
   return {
     air: Float32Array.from(e.s.T),
     velocity: e.velocity(),
-    cracs: CRACS.map((_, c) => ({ supply: e.s.supplyT[c], ret: e.returnT[c], heat: e.cracHeat(c) })),
-    controls: e.s.controls,
+    cracs: CRACS.map((_, c) => ({ supply: e.s.supplyT[c], goal: e.supplyGoal[c], fan: e.s.fan[c], ret: e.returnT[c], heat: e.cracHeat(c) })),
   }
 }
 

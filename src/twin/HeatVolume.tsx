@@ -6,11 +6,12 @@ import { DX, DY, N, NX, NY, NZ, ROOM, idx } from '../model/layout'
 import { solid } from '../sim/engine'
 import { useApp } from '../store'
 import { EQUIP, toF } from '../ui/format'
-import { hallOrigin } from './world'
+import { toWorld } from './world'
 
 export type SliceMode = 'none' | 'horizontal' | 'vertical'
 const SLICES = 40
-const HALF = new THREE.Vector3(ROOM.w / 2, ROOM.h / 2, ROOM.d / 2)
+/** 부지 방향으로 잰 홀의 반쪽 크기 */
+const HALF = new THREE.Vector3(ROOM.d / 2, ROOM.h / 2, ROOM.w / 2)
 
 /**
  * 판 여러 장을 뒤에서부터 겹친다. 판마다 깊이 검사를 하므로 랙에 가려진 열은 보이지 않는다.
@@ -35,7 +36,7 @@ export function HeatVolume({ hall, inside, map }: { hall: number; inside: boolea
     tex.needsUpdate = true
   }, [air, tex])
   useEffect(() => () => tex.dispose(), [tex])
-  const center = useMemo(() => new THREE.Vector3(...hallOrigin(hall)).add(HALF), [hall])
+  const center = useMemo(() => new THREE.Vector3(...toWorld(hall, [ROOM.w / 2, ROOM.h / 2, ROOM.d / 2])), [hall])
   const { geo, mat } = useMemo(() => {
     const geo = new THREE.InstancedBufferGeometry()
     geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3))
@@ -80,7 +81,8 @@ export function HeatVolume({ hall, inside, map }: { hall: number; inside: boolea
           float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
           vec3 p = (vW + vFwd * (n - 0.5) * uStep - uCenter) / uHalf * 0.5 + 0.5;
           if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(1.0)))) discard;
-          vec4 s = texture(uT, p);
+          // 격자는 홀 안의 축을 따른다
+          vec4 s = texture(uT, vec3(1.0 - p.z, p.y, p.x));
           if (s.g < 0.1) discard;
           float f = clamp(s.r / s.g, 0.004, 0.996);
           // 더운 공기는 짙게, 찬 공기는 옅게 보인다

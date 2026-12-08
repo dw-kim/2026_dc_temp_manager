@@ -9,9 +9,7 @@ import { Slider } from '../ui/parts'
 import { Batch, Batched, once } from './batch'
 import { Tag } from './Tags'
 import { canvasTexture } from './textures'
-import { hallOrigin, type Pose, type V3 } from './world'
-
-const world = (s: Spot): V3 => hallOrigin(s.hall).map((o, i) => o + s.at[i]) as V3
+import { toLocal, toWorld, turn, unturn, type Pose, type V3 } from './world'
 
 /** 정면이 +z를 향하는 본체 */
 const body = once(() =>
@@ -54,14 +52,14 @@ function Device({ spot, name, inside, selected, onSelect }: { spot: Spot; name: 
   const { t, rh } = read(snap, spot.at)
   const head = useRef<THREE.Group>(null)
   const [seen, setSeen] = useState(true)
-  const at = world(spot)
+  const at = toWorld(spot.hall, spot.at)
+  const normal = turn(spot.normal)
   useFrame(({ camera }) => {
     // 옆면에 붙인 것은 바깥쪽을, 나머지는 보는 사람을 향한다
-    const [x, z] = spot.mount === 'side' ? [spot.normal[0], spot.normal[2]] : [camera.position.x - at[0], camera.position.z - at[2]]
+    const [x, z] = spot.mount === 'side' ? [normal[0], normal[2]] : [camera.position.x - at[0], camera.position.z - at[2]]
     head.current!.rotation.y = Math.atan2(x, z)
     // 통로에서는 랙 너머에 있는 카드를 감춘다
-    const o = hallOrigin(spot.hall)
-    const v = !inside || clearPath(camera.position.toArray().map((c, i) => c - o[i]) as V3, spot.at)
+    const v = !inside || clearPath(toLocal(spot.hall, camera.position.toArray()), spot.at)
     if (v !== seen) setSeen(v)
   })
   const drop = spot.mount === 'stand' ? spot.at[1] : spot.mount === 'top' ? 0.2 : 0
@@ -125,7 +123,7 @@ function Placer({ halls, inside, onDone }: { halls: number[]; inside: boolean; o
       ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), camera)
       const { origin, direction } = ray.ray
       return latest.current.halls
-        .map((h) => findSpot(h, origin.toArray().map((v, i) => v - hallOrigin(h)[i]) as V3, direction.toArray()))
+        .map((h) => findSpot(h, toLocal(h, origin.toArray()), unturn(direction.toArray())))
         .filter((s) => s !== null)
         .sort((a, b) => a.dist - b.dist)[0] ?? null
     }
@@ -165,8 +163,8 @@ function Placer({ halls, inside, onDone }: { halls: number[]; inside: boolean; o
 /** 온습도계 하나를 가까이서 보는 시점 */
 function closeUp(s: Sensor, inside: boolean): Pose {
   const [x, y, z] = s.at
-  const t = world(s)
-  const to = (p: V3): V3 => p.map((v, i) => v + t[i] - s.at[i]) as V3
+  const t = toWorld(s.hall, s.at)
+  const to = (p: V3) => toWorld(s.hall, p)
   if (!inside) {
     const [nx, nz] = s.mount === 'side' ? [s.normal[0], s.normal[2]] : [0, 1]
     return { p: to([x + nx * 3 + 1, y + 4.6, z + nz * 3 + (nz ? 0 : 1)]), t, fov: 36 }

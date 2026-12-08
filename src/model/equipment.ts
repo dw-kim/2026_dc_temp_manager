@@ -75,12 +75,16 @@ export function checkFit(layout: Layout, type: EquipType, rack: number, u: numbe
   return null
 }
 
+/** 장비 위아래로 비워 두는 U 수 */
+export const GAP_U = 1
+
+/** 추천할 수 있는 자리. 다른 장비와 위아래로 GAP_U만큼 떨어진 곳만 고른다. */
 export function freeSlots(layout: Layout, type: EquipType, rack: number, ignore?: string) {
   const out: number[] = []
   const s = CATALOG[type]
   if (rackKw(layout, rack, ignore) + s.kw > RACK_LIMIT_KW + 1e-9) return out
   const occ = occupancy(layout, rack, ignore)
-  for (let u = 1; u + s.u - 1 <= RACK_U; u++) if (!occ.slice(u - 1, u - 1 + s.u).includes(true)) out.push(u)
+  for (let u = 1; u + s.u - 1 <= RACK_U; u++) if (!occ.slice(Math.max(0, u - 1 - GAP_U), u - 1 + s.u + GAP_U).includes(true)) out.push(u)
   return out
 }
 
@@ -124,8 +128,8 @@ export function defaultLayout(hall: number, profile: HallProfile): Layout {
     add('switch', RACK_U)
     let u = 1
     if (mix.gpu(rack.row.index, r % 24)) {
-      for (; u <= 8; u += 2) add(h(u + 7) > 0.5 ? 'storage' : 'server', u)
-      for (const g of [24, 28, 33]) add('gpu', g)
+      for (; u <= 10; u += 2 + GAP_U) add(h(u + 7) > 0.5 ? 'storage' : 'server', u)
+      for (const g of [23, 28, 33]) add('gpu', g)
       continue
     }
     const budget = mix.kw + 1.6 * (h(5) - 0.5)
@@ -137,7 +141,7 @@ export function defaultLayout(hall: number, profile: HallProfile): Layout {
       const p = h(53 + k * 3.7)
       const type = mix.types.find(([, upTo]) => p <= upTo)![0]
       add(type, u)
-      u += CATALOG[type].u + (h(190 + k) > 0.7 ? 1 : 0)
+      u += CATALOG[type].u + GAP_U
     }
   }
   return { devices, blanking: Array.from({ length: NR }, (_, r) => hash(seed + r + 300) > 0.6) }

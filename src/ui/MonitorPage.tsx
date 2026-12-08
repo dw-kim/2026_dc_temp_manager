@@ -1,9 +1,8 @@
 import { useState } from 'react'
 import { relativeHumidity } from '../sim/engine'
-import { CRACS, LIMITS, RACKS, RACKS_PER_ROW, RACK_LEVELS, ROWS } from '../model/layout'
+import { AREAS, CRACS, HALLS, HALL_LEVELS, LIMITS, RACKS, RACKS_PER_ROW, RACK_LEVELS, ROWS, hallsIn, sameSpot, sameSpotIn } from '../model/layout'
 import { rackKw } from '../model/equipment'
 import { changeControls, hottestRack, send, useApp, useHall } from '../store'
-import { hallLevel, hallsOn } from '../twin/world'
 import { LineChart } from './LineChart'
 import { useCooling, ALL_CRACS } from './cooling'
 import { INLET, EQUIP, clock, inletStatus } from './format'
@@ -87,20 +86,24 @@ export function MonitorPage() {
   )
 }
 
-/** 층 → 홀 → 열 → 랙 순서로 볼 위치를 고른다 */
+/** 층 → 구역 → 홀 → 열 → 랙 순서로 볼 위치를 고른다 */
 function Location({ onRack }: { onRack(r: number): void }) {
   const hall = useApp((s) => s.hall)
   const rack = useApp((s) => s.rack)
   const setHall = useApp((s) => s.setHall)
+  const { level, area } = HALLS[hall]
   const { row } = RACKS[rack]
   const n = rack % RACKS_PER_ROW
   return (
     <div className="location" role="group" aria-label="위치 선택">
-      <select aria-label="층" value={hallLevel(hall)} onChange={(e) => setHall(hallsOn(+e.target.value)[0].index)}>
-        {[3, 2].map((l) => <option key={l} value={l}>{l}층</option>)}
+      <select aria-label="층" value={level} onChange={(e) => setHall(sameSpot(hall, +e.target.value))}>
+        {HALL_LEVELS.map((l) => <option key={l} value={l}>{l}층</option>)}
+      </select>
+      <select aria-label="구역" value={area} onChange={(e) => setHall(sameSpotIn(hall, +e.target.value))}>
+        {AREAS.map((name, a) => <option key={name} value={a}>{name}</option>)}
       </select>
       <select aria-label="홀" value={hall} onChange={(e) => setHall(+e.target.value)}>
-        {hallsOn(hallLevel(hall)).map((h) => <option key={h.index} value={h.index}>{h.id} {h.name}</option>)}
+        {hallsIn(level, area).map((h) => <option key={h.index} value={h.index}>{h.id} {h.name}</option>)}
       </select>
       <select aria-label="열" value={row.index} onChange={(e) => onRack(+e.target.value * RACKS_PER_ROW + n)}>
         {ROWS.map((r) => <option key={r.id} value={r.index}>{r.id}열</option>)}
@@ -245,14 +248,14 @@ function AlarmPanel({ onRack }: { onRack(r: number): void }) {
 function CoolingPanel({ selected, onSelect }: { selected: number; onSelect(i: number): void }) {
   const hall = useApp((s) => s.hall)
   const snap = useHall((h) => h.snap)
-  const { guide, flow, temp } = useCooling()
+  const { guide, settling, flow, temp } = useCooling()
   const allOn = snap.controls.cracs.every((c) => c.on)
   return (
     <>
       <div className="whole">
         <div className="bar">
           <h3>전체 {CRACS.length}대</h3>
-          {guide((inlet, kw) => <>권장 적용 시 {inlet}, {kw}</>)}
+          {guide((inlet, kw) => settling || <>권장 적용 시 {inlet}, {kw}</>)}
         </div>
         <div className="set"><span>급기 온도</span>{temp('전체', ALL_CRACS)}</div>
         <div className="set"><span>풍량</span>{flow('전체', ALL_CRACS)}</div>

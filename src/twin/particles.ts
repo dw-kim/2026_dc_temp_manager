@@ -3,7 +3,7 @@ import type { Snapshot } from '../data/source'
 import { CRACS, DX, DY, DZ, NX, NY, NZ, RACK_LEVELS, ROOM, TILES, idx } from '../model/layout'
 import { plenum } from '../sim/engine'
 
-type Air = Pick<Snapshot, 'air' | 'velocity' | 'cracs' | 'controls'>
+type Air = Pick<Snapshot, 'air' | 'velocity' | 'cracs'>
 
 export const TRAIL = 14
 /** 한 입자가 쓰는 텍셀 수: 궤적[x, y, z, 온도] × TRAIL + [진행 방향, 농도] */
@@ -45,8 +45,7 @@ export class Particles {
   }
 
   private flow(c: number) {
-    const k = this.snap.controls.cracs[c]
-    return k.on ? k.fan * CRACS[c].maxFlow : 0
+    return this.snap.cracs[c].fan * CRACS[c].maxFlow
   }
 
   /** 풍량에 비례해 고른 CRAC에서 다시 나온다. 모두 멈췄으면 실내에서 시작해 랙 팬이 만드는 재순환만 따라간다. */

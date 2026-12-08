@@ -1,5 +1,7 @@
 import type { Progress } from '../sim/analysis'
 import type { EngineState } from '../sim/engine'
+import { HALLS } from '../model/layout'
+import { poolSize } from './simSource'
 import type { JobArgs, JobResult, Jobs } from './analysis.worker'
 
 const make = () => new Worker(new URL('./analysis.worker.ts', import.meta.url), { type: 'module' })
@@ -10,7 +12,9 @@ interface Pending {
 }
 const pending = new Map<number, Pending>()
 let next = 1
-// 홀마다, 그리고 짧은 작업과 긴 작업을 나눠 서로 기다리지 않게 한다. 워커는 처음 쓸 때 만든다.
+// 짧은 작업이 긴 작업을 기다리지 않도록 따로 둔 두 묶음을 홀끼리 나눠 쓴다. 워커는 처음 쓸 때 만든다.
+export const FAST = poolSize(4)
+const HEAVY = poolSize(HALLS.length)
 const workers = new Map<string, Worker>()
 function workerFor(key: string) {
   let w = workers.get(key)
@@ -32,6 +36,6 @@ export function runJob<K extends keyof Jobs>(hall: number, job: K, state: Engine
   return new Promise<JobResult<K>>((resolve, reject) => {
     const id = next++
     pending.set(id, { resolve: resolve as (v: unknown) => void, reject, progress })
-    workerFor(`${hall}-${job === 'forecast' || job === 'evaluate' ? 'fast' : 'heavy'}`).postMessage({ id, job, state, args })
+    workerFor(job === 'forecast' || job === 'evaluate' ? `fast-${hall % FAST}` : `heavy-${hall % HEAVY}`).postMessage({ id, job, state, args })
   })
 }

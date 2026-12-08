@@ -1,20 +1,30 @@
-/** 건물: 층별 외벽, 단면으로 자른 층의 내부, 기계·전기실, 옥상 */
+/** 건물: 층별 외벽, 단면으로 자른 층의 내부, 지하 기계·전기실, 옥상 */
 import { useFrame } from '@react-three/fiber'
 import { useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { ROOM } from '../model/layout'
-import { Batch, Batched, once } from './batch'
+import { Batch, Batched, once, type Built } from './batch'
+import { drawGenerators } from './generators'
 import { materials } from './materials'
+import { drawOffice } from './office'
 import { createTextTexture } from './textures'
-import { BUILDING, FLOOR_H, HALL_Z, PLENUM_H, ROOF, hallOrigin, hallsOn, levelY } from './world'
+import { CUT, T, wall } from './walls'
+import { AREA_L, AREA_Z, BUILDING, FLOOR_H, HALL_X, PLENUM_H, ROOF, ROOM_Z, ZONE, ZONES, levelY } from './world'
 
 const { x0, x1, z0, z1 } = BUILDING
-const T = 0.35
-/** 자른 벽의 높이 */
-const CUT = 1.15
 /** 계단실 탑 */
-const CORE = { x0: -29.2, x1: -24.6, z0: -7, z1: 4 }
+const CORE = { x0: x0 - 4.6, x1: x0, z0: -7, z1: 4 }
+/** 구획 안쪽 끝. 외벽 겉면과 겹쳐 깜박이지 않게 조금 들인다. */
+const [m0, m1, n0, n1] = [ZONE.x0 + 0.01, ZONE.x1 - 0.01, ZONE.z0 + 0.01, ZONE.z1 - 0.01]
+
+/** 네 구획에 같은 것을 놓는다 */
+function eachZone(b: Batch, draw: () => void) {
+  for (const z of ZONES) {
+    b.at(z.x, z.z)
+    draw()
+  }
+  b.at(0)
+}
 
 /** 외벽이 온전한 층 */
 function shell(level: number) {
@@ -31,29 +41,31 @@ function shell(level: number) {
   for (let z = z0 + 3.2; z < z1 - 2; z += 6.4)
     for (const x of [x0, x1]) {
       if (x === x0 && z > CORE.z0 - 1 && z < CORE.z1 + 1) continue
-      b.box(level === 1 ? 'louver' : 'facadeDark', x, y + 2.5, z, 0.16, level === 1 ? 3 : 4.2, 1.6)
-      if (level > 1) b.box('glass', x, y + 2.5, z, 0.2, 3.4, 0.7)
+      b.box('facadeDark', x, y + 2.5, z, 0.16, 4.2, level === 1 ? 4.4 : 1.6)
+      b.box('glass', x, y + 2.5, z, 0.2, 3.4, level === 1 ? 3.6 : 0.7)
     }
-  for (let x = x0 + 4; x < x1 - 2; x += 8.2) b.box('louver', x, y + 2.5, z0, 4.6, 3, 0.2)
+  for (let x = x0 + 4; x < x1 - 2; x += 8.2) b.box(level === 1 ? 'glass' : 'louver', x, y + 2.5, z0, 4.6, 3, 0.2)
   // 정면: 유리 띠와 수직 핀. 1층 가운데는 출입구
   b.span('facade', x0, y, z1 - T, x1, y + 0.9, z1)
   b.span('facade', x0, y + 3.7, z1 - T, x1, top, z1)
   b.span('glass', x0 + 0.3, y + 0.9, z1 - 0.28, x1 - 0.3, y + 3.7, z1 - 0.1)
   for (const x of [x0 + 0.15, x1 - 0.15]) b.box('facade', x, y + 2.3, z1 - T / 2, 0.3, 2.8, T)
   for (let x = x0 + 1.5; x < x1 - 1; x += 1.5) b.box(level === 1 ? 'darkSteel' : 'white', x, y + 2.35, z1 + 0.1, 0.09, level === 1 ? 2.8 : 4.4, 0.32)
-  if (level === 1) {
+  if (level === 1) for (const x of [ZONE.x0, ZONE.x1]) {
+    b.at(x)
     b.span('glass', -4.5, y, z1 - 0.1, 4.5, y + 3.9, z1 + 0.02)
     for (const x of [-4.5, -1.6, 0, 1.6, 4.5]) b.box('darkSteel', x, y + 1.95, z1 + 0.04, 0.1, 3.9, 0.12)
     b.span('darkSteel', -6.5, y + 3.9, z1, 6.5, y + 4.2, z1 + 4.2)
     for (const x of [-5.9, 5.9]) b.cyl('steel', [x, 0, z1 + 3.6], [x, y + 3.9, z1 + 3.6], 0.14)
     b.span('concrete', -6.5, 0, z1, 6.5, y - 0.02, z1 + 4.2)
-    // 하역장 셔터
-    for (const x of [13, 18]) {
+    // 하역장 셔터는 오른쪽 자재실 앞에만 있다
+    if (x > 0) for (const x of [13, 18]) {
       b.span('louver', x - 1.9, y, z1 - 0.1, x + 1.9, y + 3.6, z1 + 0.06)
       b.span('fuel', x - 2.1, 0, z1 + 0.1, x - 1.95, 1, z1 + 0.5)
       b.span('fuel', x + 1.95, 0, z1 + 0.1, x + 2.1, 1, z1 + 0.5)
     }
   }
+  b.at(0)
   core(b, y, top + 0.4)
   return b.build()
 }
@@ -86,44 +98,59 @@ function cutShell(b: Batch, level: number) {
   }
 }
 
-/** 낮게 자른 벽. 잘린 면은 도면처럼 어둡게 칠한다. */
-function wall(b: Batch, ax: number, az: number, bx: number, bz: number, y: number, mat: 'wall' | 'facade' | 'facadeDark' = 'wall') {
-  b.span(mat, ax, y, az, bx, y + CUT, bz)
-  b.span('wallCut', ax - 0.005, y + CUT, az - 0.005, bx + 0.005, y + CUT + 0.04, bz + 0.005)
-}
-
 /** 전산홀이 있는 층 */
 function hallFloor(level: number) {
   const b = new Batch()
   const y = levelY(level)
   cutShell(b, level)
-  const zEnd = HALL_Z + ROOM.d
-  // 복도와 앞쪽 방 바닥. 홀 자리는 이중마루 아래 슬래브가 보이도록 비운다.
-  b.span('vinyl', x0 + T, y, zEnd + 0.15, x1 - T, y + 0.03, z1 - T)
-  b.span('vinyl', x0 + T, y, z0 + T, x1 - T, y + 0.03, HALL_Z - 0.15)
-  for (const [a, c] of [[x0 + T, -22.35], [-1.65, 1.65], [22.35, x1 - T]]) b.span('vinyl', a, y, HALL_Z - 0.15, c, y + 0.03, zEnd + 0.15)
-  for (const h of hallsOn(level)) {
-    const [hx] = hallOrigin(h.index)
-    const [a, c] = [hx - 0.15, hx + ROOM.w + 0.15]
-    const hy = y + PLENUM_H
-    for (const [ax, az, bx, bz] of [
-      [a, HALL_Z - 0.15, c, HALL_Z], [a, zEnd, hx + 9, zEnd + 0.15], [hx + 11.4, zEnd, c, zEnd + 0.15],
-      [a, HALL_Z, hx, zEnd], [hx + ROOM.w, HALL_Z, c, zEnd],
-    ]) wall(b, ax, az, bx, bz, hy - 0.35)
-    for (const [ax, az, bx, bz] of [[a, HALL_Z - 0.15, c, HALL_Z], [a, zEnd, c, zEnd + 0.15], [a, HALL_Z, hx, zEnd], [hx + ROOM.w, HALL_Z, c, zEnd]]) b.span('gray', ax, y, az, bx, hy - 0.35, bz)
-    // 홀 출입문과 경사로
-    b.span('clearGlass', hx + 9, hy, zEnd + 0.04, hx + 11.4, hy + 0.8, zEnd + 0.1)
-    for (let i = 0; i < 4; i++) b.span('gray', hx + 9, y, zEnd + 0.15 + i * 0.35, hx + 11.4, y + PLENUM_H * (1 - i / 4), zEnd + 0.5 + i * 0.35)
+  // 구획 사이의 방화벽. 복도가 지나는 곳은 튼다.
+  const zr = 10.4
+  for (const z of AREA_Z) {
+    wall(b, -0.1, z + zr, 0.1, z + n1, y)
+    b.at(0, z)
+    areaRoom(b, y)
   }
-  // 앞쪽 방: 운영실, 승강장, 자재실
-  const zr = 13.4
-  wall(b, x0 + T, zr, -6, zr + 0.15, y)
-  wall(b, 6, zr, x1 - T, zr + 0.15, y)
-  wall(b, -6.15, zr, -6, z1 - T, y)
-  wall(b, 6, zr, 6.15, z1 - T, y)
-  for (let r = 0; r < 2; r++)
-    for (let i = 0; i < 8; i++) {
-      const [x, z] = [-22.4 + i * 1.9, 15.2 + r * 2]
+  b.at(0)
+  for (const x of [ZONE.x0, ZONE.x1]) {
+    wall(b, x + m0, -0.1, x - 3, 0.1, y)
+    wall(b, x + 3, -0.1, x + m1, 0.1, y)
+  }
+  eachZone(b, () => frontRooms(b, y, zr))
+  return b.build()
+}
+
+/** 홀 4개가 이어진 구역의 둘레 벽과 바깥 복도 */
+function areaRoom(b: Batch, y: number) {
+  const [zStart, zEnd] = ROOM_Z
+  // 구역 자리는 이중마루 아래 슬래브가 보이도록 비운다
+  const [e0, e1] = [x0 + 0.01, x1 - 0.01]
+  const [r0, r1] = [-AREA_L / 2, AREA_L / 2]
+  const hy = y + PLENUM_H
+  b.span('vinyl', e0, y, zEnd + 0.15, e1, y + 0.03, ZONE.z1)
+  b.span('vinyl', e0, y, ZONE.z0, e1, y + 0.03, zStart - 0.15)
+  for (const [a, c] of [[e0, r0 - 0.15], [r1 + 0.15, e1]]) b.span('vinyl', a, y, zStart - 0.15, c, y + 0.03, zEnd + 0.15)
+  const sides = [[r0 - 0.15, zStart - 0.15, r1 + 0.15, zStart], [r0 - 0.15, zStart, r0, zEnd], [r1, zStart, r1 + 0.15, zEnd]]
+  for (const [ax, az, bx, bz] of sides) wall(b, ax, az, bx, bz, hy - 0.35)
+  for (const [ax, az, bx, bz] of [...sides, [r0 - 0.15, zEnd, r1 + 0.15, zEnd + 0.15]]) b.span('gray', ax, y, az, bx, hy - 0.35, bz)
+  // 앞벽은 홀마다 출입문 자리를 비운다
+  const doors = HALL_X.map((x) => x + 12)
+  for (const [i, from] of [r0 - 0.15, ...doors.map((d) => d + 2.4)].entries()) wall(b, from, zEnd, doors[i] ?? r1 + 0.15, zEnd + 0.15, hy - 0.35)
+  for (const hx of HALL_X) {
+    // 출입문과 경사로
+    b.span('clearGlass', hx + 12, hy, zEnd + 0.04, hx + 14.4, hy + 0.8, zEnd + 0.1)
+    for (let i = 0; i < 4; i++) b.span('gray', hx + 12, y, zEnd + 0.15 + i * 0.35, hx + 14.4, y + PLENUM_H * (1 - i / 4), zEnd + 0.5 + i * 0.35)
+  }
+}
+
+/** 앞쪽 방: 운영실, 승강장, 자재실 */
+function frontRooms(b: Batch, y: number, zr: number) {
+  wall(b, m0 + T, zr, -6, zr + 0.15, y)
+  wall(b, 6, zr, m1 - T, zr + 0.15, y)
+  wall(b, -6.15, zr, -6, n1 - T, y)
+  wall(b, 6, zr, 6.15, n1 - T, y)
+  for (let r = 0; r < 3; r++)
+    for (let i = 0; i < 9; i++) {
+      const [x, z] = [-24.4 + i * 1.9, 12.8 + r * 2.1]
       b.box('white', x, y + 0.74, z, 1.7, 0.04, 0.75)
       for (const e of [-0.8, 0.8]) b.box('darkSteel', x + e, y + 0.37, z, 0.05, 0.74, 0.6)
       for (const e of [-0.38, 0.38]) b.box('black', x + e, y + 1.02, z - 0.2, 0.7, 0.4, 0.03)
@@ -139,7 +166,6 @@ function hallFloor(level: number) {
     b.box('gray', x, y + 0.45, 16, 1.9, 0.14, 0.75)
     b.box('darkSteel', x, y + 0.2, 16, 1.6, 0.38, 0.5)
   }
-  return b.build()
 }
 
 function chiller(b: Batch, x: number, y: number, z: number) {
@@ -172,23 +198,41 @@ function pump(b: Batch, x: number, y: number, z: number, mat: 'supply' | 'conden
   b.pipe(mat, [[x + 0.58, y + 0.6, z], [x + 0.58, y + 1.8, z]], 0.13)
 }
 
-/** 1층 기계·전기실. 형상만 있고 시뮬레이션 값과는 연결되지 않는다. */
-function plantFloor() {
+function officeFloor() {
   const b = new Batch()
-  const y = levelY(1)
   cutShell(b, 1)
-  b.span('epoxy', x0 + T, y, z0 + T, 1.8, y + 0.02, z1 - T)
-  b.span('vinyl', 1.8, y, z0 + T, x1 - T, y + 0.02, z1 - T)
-  wall(b, 1.8, z0 + T, 2, 8, y)
-  wall(b, x0 + T, 8, -5, 8.2, y)
-  wall(b, 5, 8, x1 - T, 8.2, y)
-  wall(b, -5.2, 8, -5, z1 - T, y)
-  wall(b, 5, 8, 5.2, z1 - T, y)
-  for (let x = x0 + 8; x < x1 - 4; x += 8.2) for (const z of [-12, -3.5, 6]) if (Math.abs(x - 1.8) > 1) b.box('concrete', x, y + CUT / 2 + 0.3, z, 0.6, CUT + 0.6, 0.6)
+  drawOffice(b, levelY(1))
+  return b.build()
+}
 
-  // 냉동기 4대와 공통 배관
+/** 지하층. 다른 층처럼 허리 높이에서 잘라 둘레의 흙까지 단면으로 보인다. */
+function basement(level: number, draw: (b: Batch, y: number) => void) {
+  const b = new Batch()
+  const y = levelY(level)
+  const { x0, x1, z0, z1 } = ZONE
+  const [W, S] = [0.6, 9]
+  b.span('soil', x0 - S, y - 3.5, z0 - S, x1 + S, y - 0.5, z1 + S)
+  for (const [ax, az, bx, bz] of [[x0 - S, z0 - S, x1 + S, z0 - W], [x0 - S, z1 + W, x1 + S, z1 + S], [x0 - S, z0 - W, x0 - W, z1 + W], [x1 + W, z0 - W, x1 + S, z1 + W]]) b.span('soil', ax, y - 0.5, az, bx, y + CUT - 0.1, bz)
+  b.span('concrete', x0 - W, y - 0.5, z0 - W, x1 + W, y, z1 + W)
+  for (const [ax, az, bx, bz] of [[x0 - W, z0 - W, x1 + W, z0], [x0 - W, z1, x1 + W, z1 + W], [x0 - W, z0, x0, z1], [x1, z0, x1 + W, z1]]) wall(b, ax, az, bx, bz, y, 'concrete')
+  draw(b, y)
+  return b.build()
+}
+
+/** 지하 1층 기계·전기실 */
+function drawPlant(b: Batch, y: number) {
+  b.span('epoxy', m0, y, n0, 1.8, y + 0.02, n1)
+  b.span('vinyl', 1.8, y, n0, m1, y + 0.02, n1)
+  wall(b, 1.8, n0 + T, 2, 8, y)
+  wall(b, m0 + T, 8, -5, 8.2, y)
+  wall(b, 5, 8, m1 - T, 8.2, y)
+  wall(b, -5.2, 8, -5, n1 - T, y)
+  wall(b, 5, 8, 5.2, n1 - T, y)
+  for (const x of [-5.9, 2.9, 24.8]) for (const z of [-12.2, -3, 6]) b.box('concrete', x, y + CUT / 2 + 0.3, z, 0.6, CUT + 0.6, 0.6)
+
+  // 냉동기 8대와 공통 배관
   const hy = y + 2.9
-  const zs = [-16, -11.2, -6.4, -1.6]
+  const zs = Array.from({ length: 8 }, (_, i) => -17 + i * 2.95)
   for (const z of zs) {
     chiller(b, -14.6, y, z)
     b.pipe('supply', [[-12.1, y + 0.75, z - 0.72], [-11, y + 0.75, z - 0.72], [-11, hy, z - 0.72], [-8.6, hy, z - 0.72]], 0.19)
@@ -255,16 +299,16 @@ function plantFloor() {
     b.box('darkSteel', x, y + 1.95, 12.4, 2.2, 0.28, 0.4)
     for (const e of [-0.72, 0, 0.72]) b.cyl('copper', [x + e, y + 0.35, 12.4], [x + e, y + 1.75, 12.4], 0.33, 22)
   }
-  // 로비
-  b.span('paving', -5, y + 0.02, 8.2, 5, y + 0.04, z1 - T)
-  b.box('white', 0, y + 0.55, 11.6, 3.6, 1.1, 0.7)
-  b.box('copper', 0, y + 1.12, 11.6, 3.8, 0.05, 0.85)
-  for (const x of [-1.7, 0, 1.7]) b.box('steel', x, y + 0.5, 15, 0.25, 1, 1.4)
-  return b.build()
+  // 계단과 화물 승강기
+  for (let i = 0; i < 9; i++) b.span('gray', -4.2, y, 10 + i * 0.5, -1.8, y + 0.17 * (i + 1), 10.5 + i * 0.5)
+  b.span('steel', 0.6, y, 12, 4.2, y + CUT, 16)
+  b.span('darkSteel', 1.2, y, 11.95, 3.6, y + CUT - 0.05, 12)
 }
 
 // ── 옥상 ─────────────────────────────────────────────────────
-const TOWERS = Array.from({ length: 8 }, (_, i) => ({ x: -17.4 + (i % 4) * 6.4, z: -11.5 + Math.floor(i / 4) * 8.6 }))
+/** 구획마다 냉각탑 8대 */
+const ZONE_TOWERS = Array.from({ length: 8 }, (_, i) => ({ x: -17.4 + (i % 4) * 6.4, z: -11.5 + Math.floor(i / 4) * 8.6 }))
+const TOWERS = ZONES.flatMap((zone) => ZONE_TOWERS.map((t) => ({ x: t.x + zone.x, z: t.z + zone.z })))
 const TOWER_H = 3.5
 
 function roof() {
@@ -277,7 +321,12 @@ function roof() {
   }
   b.span('facadeDark', CORE.x0, y - 0.4, CORE.z0, CORE.x1, y + 3.2, CORE.z1)
   b.span('darkSteel', CORE.x0 - 0.15, y + 3.2, CORE.z0 - 0.15, CORE.x1 + 0.15, y + 3.4, CORE.z1 + 0.15)
-  for (const t of TOWERS) {
+  eachZone(b, () => roofZone(b, y))
+  return b.build()
+}
+
+function roofZone(b: Batch, y: number) {
+  for (const t of ZONE_TOWERS) {
     const [w, h] = [4.6, TOWER_H]
     for (const ex of [-2, 2]) for (const ez of [-2, 2]) b.box('darkSteel', t.x + ex, y + 0.3, t.z + ez, 0.2, 0.6, 0.2)
     b.box('white', t.x, y + 0.6 + h * 0.14, t.z, w, h * 0.28, w)
@@ -309,7 +358,6 @@ function roof() {
       b.add('glass', g)
       b.box('steel', -18 + i * 2.1, y + 0.45, 8.9 + r * 2.6, 0.06, 0.9, 0.06)
     }
-  return b.build()
 }
 
 const towerFan = once(() => {
@@ -338,7 +386,7 @@ function TowerFans() {
 function Sign() {
   const map = useMemo(() => createTextTexture('DATA CENTER', '#eef2f4', null), [])
   return (
-    <mesh position={[-17, levelY(ROOF) - 1.02, z1 + 0.04]} raycast={() => null}>
+    <mesh position={[x0 + 7.6, levelY(ROOF) - 1.02, z1 + 0.04]} raycast={() => null}>
       <planeGeometry args={[9, 2.25]} />
       <meshStandardMaterial map={map} transparent roughness={0.5} color="#223640" />
     </mesh>
@@ -346,7 +394,13 @@ function Sign() {
 }
 
 const shells = [1, 2, 3].map((l) => once(() => shell(l)))
-const floors = [once(plantFloor), once(() => hallFloor(2)), once(() => hallFloor(3))]
+const floors: Record<number, () => Built> = {
+  [-1]: once(() => basement(-1, drawGenerators)),
+  0: once(() => basement(0, drawPlant)),
+  1: once(officeFloor),
+  2: once(() => hallFloor(2)),
+  3: once(() => hallFloor(3)),
+}
 const roofParts = once(roof)
 
 /** open: 위를 걷어내고 내부를 보여줄 층. ROOF면 온전한 외관이다. */
@@ -355,7 +409,7 @@ export function Building({ open }: { open: number }) {
     <>
       {shells.map((s, i) => i + 1 < open && <Batched key={i} built={s()} />)}
       {open < ROOF ? (
-        <Batched key={`floor${open}`} built={floors[open - 1]()} />
+        <Batched key={`floor${open}`} built={floors[open]()} />
       ) : (
         <>
           <Batched key="roof" built={roofParts()} />

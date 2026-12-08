@@ -1,10 +1,14 @@
 /** 3D 공간의 지점을 지시선으로 가리키는 카드 */
 import { Html } from '@react-three/drei'
 import { createContext, useContext, type ReactNode, type RefObject } from 'react'
-import { CRACS, DX, DY, DZ, HALLS, RACK_LEVELS, ROOM } from '../model/layout'
+import { AREAS, CRACS, DX, DY, DZ, HALLS, HALL_LEVELS, RACK_LEVELS, ROOM, hallsIn, hallsOn } from '../model/layout'
 import { useApp } from '../store'
+import { CATALOG } from '../model/equipment'
+import { addedBox, useAdded } from './added'
+import { GENERATOR_COUNT } from './generators'
+import { OFFICE_LABELS } from './office'
 import { StatusIcon } from '../ui/parts'
-import { BUILDING, FLOOR_H, ROOF, hallOrigin, hallsOn, levelY, type V3 } from './world'
+import { AREA_Z, BUILDING, FLOOR_H, ROOF, SERVICE, ZONES, levelName, levelY, toWorld, type Service, type V3 } from './world'
 import { inletStatus } from '../ui/format'
 
 /** 카드가 붙을 자리. 캔버스의 이벤트 요소는 도중에 바뀌므로 따로 둔다. */
@@ -30,62 +34,83 @@ function MaxInlet({ halls }: { halls: number[] }) {
 }
 
 export function SiteTags({ onFloor }: { onFloor(level: number): void }) {
-  const y = (l: number) => levelY(l) + FLOOR_H / 2
-  const floor = (l: number) => (
-    <>
-      <b>{l}층 {hallsOn(l).map((h) => h.name).join(', ')}</b>
-      <MaxInlet halls={hallsOn(l).map((h) => h.index)} />
-      <button className="link" onClick={() => onFloor(l)}>층 내부 보기</button>
-    </>
-  )
   return (
     <>
-      <Tag at={[BUILDING.x1, y(3), -13]} lift={120}>{floor(3)}</Tag>
-      <Tag at={[BUILDING.x1, y(2), 13]} lift={46}>{floor(2)}</Tag>
-      <Tag at={[-16, y(1), BUILDING.z1]} lift={30}>
-        <b>1층 기계·전기실</b>
-        <button className="link" onClick={() => onFloor(1)}>층 내부 보기</button>
+      <Tag at={[BUILDING.x1, levelY(ROOF - 1) + FLOOR_H / 2, -13]} lift={110}>
+        {HALL_LEVELS.map((l) => (
+          <span key={l} className="floor-row">
+            <button className="link" onClick={() => onFloor(l)}>{l}층 보기</button>
+            <MaxInlet halls={hallsOn(l).map((h) => h.index)} />
+          </span>
+        ))}
+        {SERVICE.map((s) => (
+          <span key={s.level} className="floor-row">
+            <button className="link" onClick={() => onFloor(s.level)}>{levelName(s.level)} 보기</button>
+            <span>{s.name}</span>
+          </span>
+        ))}
       </Tag>
-      <Tag at={[-11, levelY(ROOF) + 5, -11.5]} lift={34} small>냉각탑</Tag>
-      <Tag at={[-54, 4, -20]} lift={34} small>비상발전기</Tag>
-      <Tag at={[54, 6, -38]} lift={26} small>수전 설비</Tag>
-      <Tag at={[60, 8, -13]} lift={26} small>보충수 탱크</Tag>
+      <Tag at={[ZONES[0].x - 11, levelY(ROOF) + 5, 7.7]} lift={34} small>냉각탑</Tag>
+      <Tag at={[-94, 13, -38]} lift={34} small>154kV 변전소</Tag>
+      <Tag at={[87, 6, -38]} lift={30} small>22.9kV 배전 설비</Tag>
+      <Tag at={[109, 8, 4]} lift={26} small>보충수 탱크</Tag>
     </>
   )
 }
 
-const PLANT: [string, number, number][] = [
-  ['냉동기', -14.6, -11], ['냉수·냉각수 펌프', -4.2, -8], ['소화펌프', -16, 12],
-  ['수배전반', 13, -15], ['UPS', 13, -6.6], ['축전지', 13, 1], ['변압기', 14.4, 12.4],
-]
-export function PlantTags() {
-  return PLANT.map(([name, x, z]) => <Tag key={name} at={[x, levelY(1) + 2.4, z]} lift={42} small>{name}</Tag>)
+const LABELS: Record<Service['place'], [string, V3][]> = {
+  office: OFFICE_LABELS,
+  plant: [
+    ['냉동기', [-14.6, 2.4, -11]], ['냉수·냉각수 펌프', [-4.2, 2.4, -8]], ['소화펌프', [-16, 2.4, 12]],
+    ['수배전반', [13, 2.4, -15]], ['UPS', [13, 2.4, -6.6]], ['축전지', [13, 2.4, 1]], ['변압기', [14.4, 2.4, 12.4]],
+  ],
+  power: [[`비상발전기 ${GENERATOR_COUNT}대`, [-12.4, 3, -4]], ['병렬 운전반', [16, 2.4, -14]], ['부하시험기', [15, 2.4, -3]], ['연료탱크', [16, 3, 8.4]]],
+}
+export function ServiceTags({ at }: { at: Service }) {
+  return LABELS[at.place].map(([name, [x, y, z]], i) => <Tag key={i} at={[x, levelY(at.level) + y, z]} lift={at.level > 0 ? 18 : 36} small>{name}</Tag>)
 }
 
-export function HallTag({ hall, onOpen }: { hall: number; onOpen(): void }) {
-  const cracs = useApp((s) => s.halls[hall].snap.controls.cracs)
-  const [x, y, z] = hallOrigin(hall)
+export function AreaTag({ level, area, onOpen }: { level: number; area: number; onOpen(): void }) {
+  const halls = hallsIn(level, area)
   return (
-    <Tag at={[x + ROOM.w / 2, y + 2.5, z + 1]} lift={44}>
-      <b>{HALLS[hall].id} {HALLS[hall].name}</b>
-      <MaxInlet halls={[hall]} />
-      <span>항온항습기 {cracs.filter((c) => c.on).length}/{CRACS.length}대 운전</span>
-      <button className="link" onClick={onOpen}>홀 보기</button>
+    <Tag at={[-40, levelY(level) + 3, AREA_Z[area] - 4]} lift={26}>
+      <b>{AREAS[area]} {halls[0].id}~{halls[halls.length - 1].id}</b>
+      <MaxInlet halls={halls.map((h) => h.index)} />
+      <button className="link" onClick={onOpen}>구역 보기</button>
     </Tag>
   )
 }
 
+export function HallTag({ hall, onOpen }: { hall: number; onOpen(): void }) {
+  const stopped = useApp((s) => s.halls[hall].snap.controls.cracs.filter((c) => !c.on).length)
+  return (
+    <Tag at={toWorld(hall, [ROOM.w / 2, 2.5, 4])} lift={16} small>
+      <button className="link" onClick={onOpen}>{HALLS[hall].id} {HALLS[hall].name}</button>
+      <MaxInlet halls={[hall]} />
+      {stopped > 0 && <span>항온항습기 {stopped}대 정지</span>}
+    </Tag>
+  )
+}
+
+/** 실장 가이드에서 새로 넣은 장비. 랙 하나를 볼 때는 그 랙의 것만 가리킨다. */
+export function AddedTags({ hall, focus }: { hall: number; focus: boolean }) {
+  const rack = useApp((s) => s.rack)
+  return useAdded(hall).filter((d) => !focus || d.rack === rack).map((d) => {
+    const [x, y, z] = addedBox(d).center
+    return <Tag key={d.id} small lift={focus ? 26 : 40} at={toWorld(hall, [x, y, z])}><b>새 장비</b><span>{CATALOG[d.type].name}</span></Tag>
+  })
+}
+
 export function CracTags({ hall, selected, onPick }: { hall: number; selected: number[]; onPick(crac: number): void }) {
   const snap = useApp((s) => s.halls[hall].snap)
-  const [x, y, z] = hallOrigin(hall)
   return CRACS.map((c, i) => {
     const k = snap.controls.cracs[i]
-    const { supply, ret } = snap.cracs[i]
+    const { supply, ret, fan } = snap.cracs[i]
     return (
-      <Tag key={c.id} small lift={18} at={[x + (c.x + 1) * DX, y + RACK_LEVELS * DY + 0.1, z + (c.z + 1) * DZ]}>
+      <Tag key={c.id} small lift={18} at={toWorld(hall, [(c.x + 1) * DX, RACK_LEVELS * DY + 0.1, (c.z + 1) * DZ])}>
         <button className={selected.includes(i) ? 'crac on' : 'crac'} aria-pressed={selected.includes(i)} onClick={() => onPick(i)}>
           <b>{c.id}</b>
-          {k.on ? <span>{(k.fan * c.maxFlow).toFixed(1)}m³/s, {ret.toFixed(0)}→{supply.toFixed(0)}°C</span> : <span><StatusIcon s="critical" /> 정지</span>}
+          {k.on ? <span>{(fan * c.maxFlow).toFixed(1)}m³/s, {ret.toFixed(0)}→{supply.toFixed(1)}°C</span> : <span><StatusIcon s="critical" /> 정지</span>}
         </button>
       </Tag>
     )

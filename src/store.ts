@@ -1,10 +1,10 @@
 import { create } from 'zustand'
 import { updateAlarms, type Alarm } from './data/alarms'
 import type { JobArgs, JobResult, Jobs } from './data/analysis.worker'
-import { runJob } from './data/analysisClient'
+import { FAST, runJob } from './data/analysisClient'
 import { createSimSource } from './data/simSource'
 import { toHistory, type Command, type HistoryPoint, type Snapshot } from './data/source'
-import type { EquipType, Layout } from './model/equipment'
+import type { Device, EquipType, Layout } from './model/equipment'
 import { HALLS } from './model/layout'
 import { addDevices, type FieldResult, type Forecast, type PlacementOption, type PlacementPlan, type Progress } from './sim/analysis'
 import type { Controls } from './sim/engine'
@@ -30,13 +30,21 @@ interface AppState {
   tab: Tab
   /** 홀별 상태. 준비되기 전에는 비어 있다. */
   halls: HallState[]
+  /** 시작할 때 이력 계산을 마친 홀 수 */
+  loaded: number
   hall: number
   rack: number
   speed: number
+  /** 3D 트윈을 열자마자 고른 랙 앞으로 갈지 */
+  toRack: boolean
+  /** 실장 가이드에서 반영해 추가한 장비. 반영 전이면 null이고, 3D에서 강조한다. */
+  added: (Device & { hall: number })[] | null
   setTab(t: Tab): void
   /** 홀을 고른다. 랙을 지정하지 않으면 그 홀에서 가장 뜨거운 랙을 고른다. */
   setHall(h: number, rack?: number): void
   selectRack(r: number): void
+  /** 3D 트윈에서 이 랙을 보여준다 */
+  showRack(hall: number, rack: number): void
   setSpeed(v: number): void
   /** 알람 확인. id가 없으면 해당 홀 전체 */
   ack(hall: number, id?: number): void
@@ -66,12 +74,16 @@ const patch = (halls: HallState[], h: number, p: Partial<HallState>) => halls.ma
 export const useApp = create<AppState>((set) => ({
   tab: 'site',
   halls: [],
+  loaded: 0,
   hall: 0,
   rack: 0,
-  speed: 60,
+  speed: 1,
+  toRack: false,
+  added: null,
   setTab: (tab) => set({ tab }),
   setHall: (hall, rack) => set((s) => ({ hall, rack: rack ?? hottestRack(s.halls[hall].snap) })),
   selectRack: (rack) => set({ rack }),
+  showRack: (hall, rack) => set({ hall, rack, tab: 'twin', toRack: true }),
   setSpeed: (speed) => {
     source.setSpeed(speed)
     set({ speed })
@@ -125,11 +137,11 @@ export interface SitePlan {
   evaluated: number
 }
 
-export async function planPlacement(halls: number[], type: EquipType, qty: number, util: number, progress: Progress): Promise<SitePlan> {
+export async function planPlacement(halls: number[], type: EquipType, qty: number, util: number, useEmpty: boolean, progress: Progress): Promise<SitePlan> {
   const done = halls.map(() => 0)
   const plans = await Promise.all(
     halls.map((h, i) =>
-      analyze(h, 'placement', [type, qty, util], (d, label) => {
+      analyze(h, 'placement', [type, qty, util, useEmpty], (d, label) => {
         done[i] = d
         progress(done.reduce((a, b) => a + b, 0) / halls.length, halls.length > 1 ? `${halls.length}개 홀 동시 비교` : label)
       }),
@@ -212,16 +224,19 @@ function advance(h: HallState, snap: Snapshot, hall: number): HallState {
 }
 
 source.start({
+  progress: (loaded) => useApp.setState({ loaded }),
   ready: (list) => {
     const halls = list.map(({ history, snap }) => ({ snap, history, alarms: updateAlarms([], snap), forecast: null, scores: [] }))
     useApp.setState({ halls, rack: hottestRack(halls[0].snap) })
   },
   tick: (snaps) => {
-    const { halls } = useApp.getState()
+    const { halls, hall } = useApp.getState()
     useApp.setState({ halls: halls.map((h, i) => advance(h, keepControls(i, snaps[i]), i)) })
-    halls.forEach(({ forecast: f }, i) => {
-      if (!jobs[i].running && (jobs[i].stale || !f || snaps[i].t - f.from >= FORECAST_EVERY)) void refreshForecast(i)
-    })
+    // 화면이 끊기지 않게 한 번에 몇 개씩, 보고 있는 홀과 예측이 오래된 홀부터 새로 구한다
+    const age = (i: number) => (i === hall ? Infinity : snaps[i].t - (halls[i].forecast?.from ?? -Infinity))
+    const due = HALLS.map((h) => h.index).filter((i) => !jobs[i].running && (jobs[i].stale || snaps[i].t - (halls[i].forecast?.from ?? -Infinity) >= FORECAST_EVERY))
+    const free = FAST - jobs.filter((j) => j.running).length
+    for (const i of due.sort((a, b) => (age(a) === age(b) ? a - b : age(b) - age(a))).slice(0, Math.max(0, free))) void refreshForecast(i)
   },
   update: (hall, snap) => {
     inflight[hall]--

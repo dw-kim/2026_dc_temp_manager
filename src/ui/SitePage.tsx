@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { HALLS, LIMITS, NR, NX, NZ, RACKS } from '../model/layout'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import { AREAS, HALLS, HALLS_PER_AREA, LIMITS, NR, NX, NZ, RACKS } from '../model/layout'
 import { useApp, type HallState } from '../store'
 import { LineChart } from './LineChart'
 import { INLET, clock, thermal, inletStatus } from './format'
@@ -13,15 +13,18 @@ export function siteTotals(halls: HallState[]) {
 }
 export const overCount = (h: HallState) => h.snap.rackMax.reduce((n, v) => n + (v > LIMITS.recHigh ? 1 : 0), 0)
 
-/** 글자 없이 색만 보는 축소 평면도 */
+/** 글자 없이 색만 보는 축소 평면도. 랙이 수천 개라 요소로 만들지 않고 한 장에 그린다. */
 function MiniMap({ values }: { values: Float32Array }) {
-  return (
-    <svg className="mini" viewBox={`0 0 ${NX * 4} ${NZ * 3}`} aria-hidden="true">
-      {RACKS.map((r) => (
-        <rect key={r.index} x={r.x * 4 + 0.2} y={r.row.z * 3} width="3.6" height="6" fill={thermal(values[r.index], INLET)} />
-      ))}
-    </svg>
-  )
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    const g = ref.current!.getContext('2d')!
+    g.clearRect(0, 0, NX * 8, NZ * 6)
+    for (const r of RACKS) {
+      g.fillStyle = thermal(values[r.index], INLET)
+      g.fillRect(r.x * 8 + 0.5, r.row.z * 6, 7, 12)
+    }
+  }, [values])
+  return <canvas ref={ref} className="mini" width={NX * 8} height={NZ * 6} aria-hidden="true" />
 }
 
 export function SitePage() {
@@ -55,7 +58,7 @@ export function SitePage() {
     <div className="page fit">
       <div className="stats">
         <Stat label="최고 흡기온도" value={all[0].v.toFixed(1)} unit="°C" status={inletStatus(all[0].v)} note={`${HALLS[all[0].hall].id} ${RACKS[all[0].rack].id}`} />
-        <Stat label="권장 상한 초과 랙" value={String(over)} unit={`/ ${NR * halls.length}`} status={over ? 'warning' : 'good'} note={`권장 ${LIMITS.recLow}–${LIMITS.recHigh}°C`} />
+        <Stat label="권장 상한 초과 랙" value={String(over)} unit={`/ ${(NR * halls.length).toLocaleString()}`} status={over ? 'warning' : 'good'} note={`권장 ${LIMITS.recLow}–${LIMITS.recHigh}°C`} />
         <Stat label="CRAC 가동" value={String(cracs - stopped)} unit={`/ ${cracs}`} status={stopped ? 'critical' : 'good'} note={stopped ? `${stopped}대 정지` : '모두 가동'} />
         <Stat label="IT 전력" value={(t.it / 1000).toFixed(2)} unit="MW" note={`장비 ${devices.toLocaleString()}대`} />
         <Stat label="냉방 전력" value={t.cooling.toFixed(0)} unit="kW" note={`전체 ${(t.total / 1000).toFixed(2)}MW`} />
@@ -63,26 +66,24 @@ export function SitePage() {
       </div>
 
       <div className="grid-monitor">
-      <Panel title="전산홀" aside={<Legend scale={INLET} label="흡기" />}>
+      <Panel title="전산홀별 최고 흡기온도" aside={<Legend scale={INLET} label="흡기" />}>
         <div className="halls">
           {HALLS.map((def, i) => {
             const h = halls[i]
             const max = Math.max(...h.snap.rackMax)
             return (
-              <button key={def.id} className="hall" onClick={() => open(i)}>
+              <Fragment key={def.id}>
+              {i % HALLS_PER_AREA === 0 && <h3 className="area-name">{def.level}층<br />{AREAS[def.area]}</h3>}
+              <button className="hall" onClick={() => open(i)}>
                 <span className="hall-name"><b>{def.id}</b> {def.name}</span>
                 <MiniMap values={h.snap.rackMax} />
-                <dl>
-                  <dt>최고 흡기</dt>
-                  <dd><StatusIcon s={inletStatus(max)} /> {max.toFixed(1)}°C</dd>
-                  <dt>상한 초과</dt>
-                  <dd>{overCount(h)}랙</dd>
-                  <dt>IT 전력</dt>
-                  <dd>{h.snap.energy.it.toFixed(0)}kW</dd>
-                  <dt>PUE</dt>
-                  <dd>{h.snap.energy.pue.toFixed(2)}</dd>
-                </dl>
+                <span className="hall-facts">
+                  <b><StatusIcon s={inletStatus(max)} /> {max.toFixed(1)}°C</b>
+                  <span>초과 {overCount(h)}랙</span>
+                  <span>IT {h.snap.energy.it.toFixed(0)}kW</span>
+                </span>
               </button>
+              </Fragment>
             )
           })}
         </div>

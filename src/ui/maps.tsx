@@ -106,7 +106,7 @@ interface ElevationProps {
   layout: Layout
   rack: number
   deviceT?: Float32Array
-  selected?: string | null
+  selected?: string | string[] | null
   onSelect?(d: Device): void
   onSlot?(u: number): void
 }
@@ -138,7 +138,7 @@ export function RackElevation({ layout, rack, deviceT, selected, onSelect, onSlo
           <g
             key={d.id}
             transform={`translate(0 ${y(d.u, s.u)})`}
-            className={`dev ${selected === d.id ? 'sel' : ''}`}
+            className={`dev ${selected === d.id || (Array.isArray(selected) && selected.includes(d.id)) ? 'sel' : ''}`}
             {...press(onSelect && (() => onSelect(d)))}
             aria-label={`${d.id} ${s.name} ${uLabel(d.u, s.u)}`}
           >

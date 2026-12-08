@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CRACS, HALLS, N, NX, NY, RACKS, RACK_LEVELS, TILES, idx } from '../src/model/layout'
-import { checkFit, defaultLayout } from '../src/model/equipment'
+import { checkFit, defaultLayout, freeSlots } from '../src/model/equipment'
 import { ThermalEngine, relativeHumidity, solid } from '../src/sim/engine'
 
 const max = (a: ArrayLike<number>) => Math.max(...Array.from(a))
@@ -56,6 +56,26 @@ describe('열 해석 엔진', () => {
     for (const r of RACKS) expect(Math.abs(ma[r.index] - mb[r.index])).toBeLessThan(0.1)
   })
 
+  it('설정을 바꾸면 풍량은 1분 안에, 급기온도는 10분 넘게 걸려 따라간다', () => {
+    const e = steady()
+    const mean = () => e.inletT.reduce((a, b) => a + b, 0) / e.inletT.length
+    const from = mean()
+    const fan = e.s.fan[0]
+    e.s.controls.cracs.forEach((c) => ((c.setpoint = 17), (c.fan = fan + 0.2)))
+    e.stepFixedLoad(1)
+    expect(e.s.fan[0] - fan).toBeCloseTo(1 / 60, 5)
+    expect(e.s.supplyT[0]).toBeGreaterThan(19.9)
+    const log: number[] = []
+    for (let t = 1; t < 3600; t++) {
+      e.stepFixedLoad(1)
+      if (t === 12) expect(e.s.fan[0]).toBeCloseTo(fan + 0.2, 5)
+      if ([10, 60, 240, 719, 1800, 3599].includes(t)) log.push(+(mean() - from).toFixed(2))
+      if (t === 240) expect(e.s.supplyT[0]).toBeGreaterThan(18)
+      if (t === 900) expect(e.s.supplyT[0]).toBeLessThan(17.2)
+    }
+    console.log('평균 흡기 변화 10초·1분·4분·12분·30분·60분', log)
+  })
+
   it('상태를 복제하면 같은 궤적을 재현한다', () => {
     const a = new ThermalEngine()
     for (let i = 0; i < 20; i++) a.step(30)
@@ -102,6 +122,8 @@ describe('실장', () => {
     for (const h of HALLS) {
       const l = defaultLayout(h.index, h.profile)
       expect(l.devices.filter((d) => checkFit(l, d.type, d.rack, d.u, d.id))).toEqual([])
+      // 장비끼리 위아래로 한 칸 이상 떨어져 있다
+      expect(l.devices.filter((d) => !freeSlots(l, d.type, d.rack, d.id).includes(d.u))).toEqual([])
       expect(new Set(l.devices.map((d) => d.id)).size).toBe(l.devices.length)
     }
   })

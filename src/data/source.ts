@@ -18,7 +18,8 @@ export interface Snapshot {
   velocity: Float32Array
   dew: number
   outdoor: number
-  cracs: { supply: number; ret: number; heat: number }[]
+  /** fan은 실제 풍량(0..1), goal은 급기온도가 향하는 값. 설정을 바꾸면 시간을 두고 따라간다. */
+  cracs: { supply: number; goal: number; fan: number; ret: number; heat: number }[]
   controls: Controls
   layout: Layout
   energy: Energy
@@ -60,6 +61,8 @@ export type Command =
 export interface DataSource {
   /** 홀별 이력이 모두 준비되면 ready, 이후 시간이 흐를 때마다 전 홀의 같은 시각 측정값을 tick으로 준다 */
   start(on: {
+    /** 이력 계산을 마친 홀 수 */
+    progress(done: number): void
     ready(h: { history: HistoryPoint[]; snap: Snapshot }[]): void
     tick(snaps: Snapshot[]): void
     /** 조작 직후 한 홀만 갱신 */

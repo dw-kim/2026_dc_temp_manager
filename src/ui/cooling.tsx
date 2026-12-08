@@ -1,6 +1,7 @@
 /** 항온항습기 조절 게이지와 권장값. 모니터링과 3D 트윈이 함께 쓴다. */
 import { useEffect, useState, type ReactNode } from 'react'
 import { CRACS } from '../model/layout'
+import { CRAC_TAU } from '../sim/engine'
 import { analyze, changeControls, useApp, useHall } from '../store'
 import { clock } from './format'
 import { JobStatus, useJob } from './parts'
@@ -55,6 +56,7 @@ type Edit = Parameters<typeof changeControls>[0]
 export function useCooling(change: (edit: Edit) => void = changeControls) {
   const hall = useApp((s) => s.hall)
   const snap = useHall((h) => h.snap)
+  const speed = useApp((s) => s.speed)
   const { cracs, containment } = snap.controls
   const running = cracs.map((c) => (c.on ? 1 : 0)).join('')
   const state = `${running}/${containment}`
@@ -135,5 +137,14 @@ export function useCooling(change: (edit: Edit) => void = changeControls) {
       <p>가동 중인 항온항습기가 없습니다.</p>
     )
 
-  return { guide, flow: (label: string, list: number[]) => gauge('fan', label, list), temp: (label: string, list: number[]) => gauge('setpoint', label, list) }
+  // 설정을 바꾼 뒤 급기온도가 따라가는 중인 장비
+  const moving = snap.cracs.filter((c, i) => cracs[i].on && Math.abs(c.goal - c.supply) > 0.2)
+  const left = Math.max(...moving.map((c) => (CRAC_TAU * Math.log(Math.abs(c.goal - c.supply) / 0.2)) / 60))
+  const settling = moving.length > 0 && speed > 0 && (
+    <span className="settling" role="status">
+      급기 {mean(moving.map((c) => c.supply)).toFixed(1)}→{mean(moving.map((c) => c.goal)).toFixed(1)}°C 변경 중, 약 {Math.ceil(left)}분
+    </span>
+  )
+
+  return { guide, settling, flow: (label: string, list: number[]) => gauge('fan', label, list), temp: (label: string, list: number[]) => gauge('setpoint', label, list) }
 }

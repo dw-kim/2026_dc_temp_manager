@@ -1,25 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
-import { CATALOG, RACK_LIMIT_KW, RACK_U, checkFit, rackKw, uLabel, type EquipType, type Layout } from '../model/equipment'
-import { HALLS, LIMITS, RACKS } from '../model/layout'
+import { CATALOG, GAP_U, RACK_LIMIT_KW, RACK_U, checkFit, freeSlots, rackKw, uLabel, type EquipType, type Layout } from '../model/equipment'
+import { AREAS, HALLS, LIMITS, RACKS, hallsIn, hallsOn } from '../model/layout'
 import { addDevices, newDevice, type FieldResult } from '../sim/analysis'
 import { analyze, changeLayout, currentHall, planPlacement, useApp, type SitePick } from '../store'
 import { EQUIP, INLET, signed, inletStatus } from './format'
 import { FloorMap, RackElevation } from './maps'
-import { JobStatus, Legend, Panel, Segmented, StatusIcon, TabPanel, useJob } from './parts'
+import { JobStatus, Legend, Panel, Segmented, StatusIcon, TabPanel, forget, useJob, useKept } from './parts'
 
 type Mode = 'new' | 'layout' | 'manual'
 const TYPES = Object.values(CATALOG)
 
 export function GuidePage() {
-  const [mode, setMode] = useState<Mode>('new')
-  const [util, setUtil] = useState(80)
+  const [mode, setMode] = useKept<Mode>('guide/mode', 'new')
+  const [util, setUtil] = useKept('guide/util', 80)
   return (
     <div className="page fit">
       <div className="row-filter">
         <Segmented label="작업" value={mode} onChange={setMode} options={[['new', '신규 장비 위치 추천'], ['layout', '기존 장비 재배치'], ['manual', '직접 실장해 보기']]} />
         <label className="inline">
           계획 부하
-          <select value={util} onChange={(e) => setUtil(+e.target.value)}>
+          <select value={util} onChange={(e) => { forget('new/', 're/'); setUtil(+e.target.value) }}>
             {[50, 65, 80, 100].map((u) => <option key={u} value={u}>{u}%</option>)}
           </select>
         </label>
@@ -74,25 +74,49 @@ function Verdict({ before, after: f }: { before: FieldResult; after: FieldResult
 // ── 신규 장비 ────────────────────────────────────────────────
 function NewEquipment({ util }: { util: number }) {
   const current = useApp((s) => s.hall)
-  const [type, setType] = useState<EquipType>('gpu')
-  const [qty, setQty] = useState(4)
-  const [scope, setScope] = useState<'site' | 'hall'>('site')
-  const [shown, setShown] = useState(0)
-  const [view, setView] = useState<'map' | 'rank' | 'after'>('map')
-  const [applied, setApplied] = useState(false)
-  const job = useJob(async (p, t: EquipType, n: number, halls: number[]) => {
-    const r = await planPlacement(halls, t, n, util, p)
+  const showRack = useApp((s) => s.showRack)
+  const [type, setType] = useKept<EquipType>('new/type', 'gpu')
+  const [qty, setQty] = useKept('new/qty', 4)
+  const [scope, setScope] = useKept<'site' | 'floor' | 'area' | 'hall'>('new/scope', 'site')
+  const [useEmpty, setUseEmpty] = useKept('new/empty', true)
+  const [shown, setShown] = useKept('new/shown', 0)
+  const [view, setView] = useKept<'map' | 'rank' | 'after'>('new/view', 'map')
+  const applied = useApp((s) => s.added)
+  const setApplied = (added: typeof applied) => useApp.setState({ added })
+  const job = useJob(async (p, t: EquipType, n: number, halls: number[], empty: boolean) => {
+    const r = { ...(await planPlacement(halls, t, n, util, empty, p)), useEmpty: empty }
     setShown(r.picks[0]?.hall ?? halls[0])
     return r
-  })
+  }, 'new/plan')
   const plan = job.result
   const s = CATALOG[type]
   const at = plan?.halls.find((h) => h.hall === shown)
   const where = (o: SitePick) => `${HALLS[o.hall].id} ${RACKS[o.rack].id} ${uLabel(o.u, CATALOG[plan!.type].u)}`
+  /** 보고 있는 홀의 랙별 배치 순서 번호 */
+  const orders = new Map<number, string>()
+  plan?.picks.forEach((o, i) => {
+    if (o.hall === shown) orders.set(o.rack, [orders.get(o.rack), i + 1].filter(Boolean).join('·'))
+  })
+  const { level, area } = HALLS[current]
+  const within = { site: HALLS, floor: hallsOn(level), area: hallsIn(level, area), hall: [HALLS[current]] }[scope]
   const apply = () => {
-    for (const { hall, count, plan: p } of plan!.halls)
-      if (count) changeLayout(hall, addDevices(useApp.getState().halls[hall].snap.layout, plan!.type, p.picks.slice(0, count)))
-    setApplied(true)
+    setApplied(plan!.halls.filter((h) => h.count).flatMap(({ hall, count, plan: p }) => {
+      const { layout } = useApp.getState().halls[hall].snap
+      const next = addDevices(layout, plan!.type, p.picks.slice(0, count))
+      changeLayout(hall, next)
+      return next.devices.slice(layout.devices.length).map((d) => ({ ...d, hall }))
+    }))
+    // 실장이 달라졌으니 전에 만든 재배치안은 쓸 수 없다
+    forget('re/')
+  }
+  const undo = () => {
+    for (const hall of new Set(applied!.map((d) => d.hall))) {
+      const ids = new Set(applied!.filter((d) => d.hall === hall).map((d) => d.id))
+      const { layout } = useApp.getState().halls[hall].snap
+      changeLayout(hall, { ...layout, devices: layout.devices.filter((d) => !ids.has(d.id)) })
+    }
+    setApplied(null)
+    forget('re/')
   }
   return (
     <div className="grid-guide">
@@ -113,17 +137,23 @@ function NewEquipment({ util }: { util: number }) {
           </label>
           <label>
             찾을 범위
-            <select value={scope} onChange={(e) => setScope(e.target.value as 'site' | 'hall')}>
+            <select value={scope} onChange={(e) => setScope(e.target.value as typeof scope)}>
               <option value="site">데이터센터 전체</option>
+              <option value="floor">{HALLS[current].level}층 전체</option>
+              <option value="area">{HALLS[current].level}층 {AREAS[HALLS[current].area]}</option>
               <option value="hall">{HALLS[current].id}만</option>
             </select>
           </label>
+          <label className="check">
+            <input type="checkbox" checked={useEmpty} onChange={(e) => setUseEmpty(e.target.checked)} />
+            빈 랙도 포함
+          </label>
           <p className="muted">
-            {s.u}U 연속 공간과 랙 정격 {RACK_LIMIT_KW}kW 한도를 지키는 자리 중, 흡기온도와 전력에 여유가 있는 랙을 추려 비교합니다.
+            다른 장비와 위아래로 {GAP_U}U씩 띄운 {s.u}U 공간과 랙 정격 {RACK_LIMIT_KW}kW 한도를 지키는 자리 중{!useEmpty && ' 장비가 이미 있는 랙만 골라'}, 흡기온도와 전력에 여유가 있는 랙을 추려 비교합니다.
           </p>
           <button
             className="primary" disabled={job.busy}
-            onClick={() => { setApplied(false); void job.run(type, qty, scope === 'site' ? HALLS.map((h) => h.index) : [current]) }}
+            onClick={() => { setApplied(null); void job.run(type, qty, within.map((h) => h.index), useEmpty) }}
           >
             최적 위치 찾기
           </button>
@@ -133,13 +163,21 @@ function NewEquipment({ util }: { util: number }) {
           <>
             <div className="bar">
               <h3>배치 순서</h3>
-              <button className="primary" disabled={applied || !plan.picks.length} onClick={apply}>{applied ? '반영됨' : '가상 데이터센터에 반영'}</button>
+              {applied ? (
+                <div className="actions">
+                  <span role="status"><StatusIcon s="good" /> 반영됨</span>
+                  <button onClick={undo}>반영 취소</button>
+                </div>
+              ) : (
+                <button className="primary" disabled={job.busy || !plan.picks.length} onClick={apply}>가상 데이터센터에 반영</button>
+              )}
             </div>
+            {applied && applied.length < plan.picks.length && <p className="error">{plan.picks.length - applied.length}대는 그사이 실장이 바뀌어 넣지 못했습니다.</p>}
             {plan.unplaced > 0 && <p className="error">{plan.unplaced}대는 들어갈 자리가 없습니다.</p>}
             <ol className="steps">
               {plan.picks.map((o, i) => (
                 <li key={i}>
-                  <b>{where(o)}</b>
+                  <div className="at"><b>{where(o)}</b><button className="link" aria-label={`${where(o)} 3D에서 보기`} onClick={() => showRack(o.hall, o.rack)}>3D에서 보기</button></div>
                   <span>랙 흡기 {o.rackInlet.toFixed(1)}°C, {o.reasons.join(', ')}</span>
                 </li>
               ))}
@@ -152,7 +190,9 @@ function NewEquipment({ util }: { util: number }) {
         <TabPanel label="추천 결과" value={view} onChange={setView} options={[['map', '평면도'], ['rank', '순위와 근거'], ['after', '배치 후 효과']]}>
           <div className="bar">
             {plan.halls.length > 1 && view !== 'rank' && (
-              <Segmented label="홀" value={shown} onChange={setShown} options={plan.halls.map((h) => [h.hall, h.count ? `${HALLS[h.hall].id} (${h.count}대)` : HALLS[h.hall].id])} />
+              <select aria-label="홀" value={shown} onChange={(e) => setShown(+e.target.value)}>
+                {plan.halls.map((h) => <option key={h.hall} value={h.hall}>{HALLS[h.hall].level}층 {HALLS[h.hall].id} {HALLS[h.hall].name}{h.count > 0 && ` (${h.count}대 배치)`}</option>)}
+              </select>
             )}
             {view === 'map' && <Legend scale={INLET} label="흡기" />}
             {view === 'rank' && <p className="muted">열 해석 {plan.evaluated}회로 비교한 결과입니다.</p>}
@@ -161,12 +201,12 @@ function NewEquipment({ util }: { util: number }) {
             <>
               <div className="grow">
                 <FloorMap
-                  values={at.plan.rackIfPlaced} scale={INLET}
-                  badges={new Map(plan.ranking.flatMap((o, i) => (o.hall === shown ? [[o.rack, String(i + 1)] as const] : [])))}
-                  describe={(r) => (Number.isFinite(at.plan.rackIfPlaced[r]) ? `${RACKS[r].id}에 배치 시 랙 흡기 ${at.plan.rackIfPlaced[r].toFixed(1)}°C` : `${RACKS[r].id}: 공간·전력이 부족하거나 여유가 적어 비교에서 제외`)}
+                  values={at.plan.rackIfPlaced} scale={INLET} onSelect={(r) => showRack(shown, r)}
+                  badges={orders}
+                  describe={(r) => (Number.isFinite(at.plan.rackIfPlaced[r]) ? `${RACKS[r].id}에 배치 시 랙 흡기 ${at.plan.rackIfPlaced[r].toFixed(1)}°C` : `${RACKS[r].id}: ${plan.useEmpty ? '' : '빈 랙이거나 '}공간·전력이 부족하거나 여유가 적어 비교에서 제외`)}
                 />
               </div>
-              <p className="muted">장비 한 대를 넣었을 때 그 랙의 흡기온도입니다. –로 표시한 랙은 공간·전력이 부족하거나 여유가 적어 비교하지 않았습니다.</p>
+              <p className="muted">동그라미 번호가 배치 순서이고, 숫자는 장비 한 대를 넣었을 때 그 랙의 흡기온도입니다. –로 표시한 랙은 {!plan.useEmpty && '빈 랙이거나 '}공간·전력이 부족하거나 여유가 적어 비교하지 않았습니다. 랙을 누르면 3D에서 그 위치를 보여줍니다.</p>
             </>
           )}
           {view === 'rank' && (
@@ -201,11 +241,12 @@ function NewEquipment({ util }: { util: number }) {
 
 // ── 재배치 ───────────────────────────────────────────────────
 function Rearrange({ util }: { util: number }) {
-  const [steps, setSteps] = useState(5)
-  const [view, setView] = useState<'map' | 'table'>('map')
-  const [applied, setApplied] = useState(false)
   const hall = useApp((s) => s.hall)
-  const job = useJob((p, n: number) => analyze(hall, 'layout', [n, util], p))
+  const showRack = useApp((s) => s.showRack)
+  const [steps, setSteps] = useKept(`re/${hall}/steps`, 5)
+  const [view, setView] = useKept<'map' | 'table'>(`re/${hall}/view`, 'map')
+  const [applied, setApplied] = useKept(`re/${hall}/applied`, false)
+  const job = useJob((p, n: number) => analyze(hall, 'layout', [n, util], p), `re/${hall}/plan`)
   const plan = job.result
   return (
     <div className="grid-guide">
@@ -226,11 +267,14 @@ function Rearrange({ util }: { util: number }) {
           <>
             <div className="bar">
               <h3>작업 순서</h3>
-              {plan.steps.length > 0 && (
-                <button className="primary" disabled={applied} onClick={() => { changeLayout(hall, plan.after.layout); setApplied(true) }}>
-                  {applied ? '반영됨' : '이 홀에 반영'}
-                </button>
-              )}
+              {plan.steps.length > 0 && (applied ? (
+                <div className="actions">
+                  <span role="status"><StatusIcon s="good" /> 반영됨</span>
+                  <button onClick={() => { changeLayout(hall, plan.before.layout); setApplied(false); forget('new/') }}>반영 취소</button>
+                </div>
+              ) : (
+                <button className="primary" disabled={job.busy} onClick={() => { changeLayout(hall, plan.after.layout); setApplied(true); forget('new/') }}>이 홀에 반영</button>
+              ))}
             </div>
             {plan.steps.length === 0 && <p className="empty">온도를 눈에 띄게 낮추는 작업을 찾지 못했습니다.</p>}
             <ol className="steps">
@@ -254,8 +298,8 @@ function Rearrange({ util }: { util: number }) {
             <>
               <div className="bar"><Change before={plan.before} after={plan.after} /><Legend scale={INLET} label="흡기" /></div>
               <div className="pair grow">
-                <figure><figcaption>현재</figcaption><FloorMap values={plan.before.rackMax} scale={INLET} /></figure>
-                <figure><figcaption>적용 후</figcaption><FloorMap values={plan.after.rackMax} scale={INLET} /></figure>
+                <figure><figcaption>현재</figcaption><FloorMap values={plan.before.rackMax} scale={INLET} onSelect={(r) => showRack(hall, r)} /></figure>
+                <figure><figcaption>적용 후</figcaption><FloorMap values={plan.after.rackMax} scale={INLET} onSelect={(r) => showRack(hall, r)} /></figure>
               </div>
             </>
           ) : (
@@ -346,12 +390,14 @@ function Manual({ util }: { util: number }) {
     const type = selected?.type ?? tool
     const h = CATALOG[type].u
     const starts = Array.from({ length: h }, (_, k) => u - k).filter((v) => v >= 1 && v + h - 1 <= RACK_U)
-    const at = starts.find((v) => !checkFit(draft, type, rack, v, selected?.id))
+    // 되도록 위아래를 띄우고, 그럴 자리가 없으면 붙여서라도 넣되 알려준다
+    const roomy = freeSlots(draft, type, rack, selected?.id)
+    const at = starts.find((v) => roomy.includes(v)) ?? starts.find((v) => !checkFit(draft, type, rack, v, selected?.id))
     if (at === undefined) {
       setMsg(`${CATALOG[type].name}: ${checkFit(draft, type, rack, starts[0] ?? u, selected?.id)}`)
       return
     }
-    setMsg('')
+    setMsg(roomy.includes(at) ? '' : `다른 장비와 붙어 있습니다. 위아래로 ${GAP_U}U씩 띄우는 것이 좋습니다.`)
     if (selected) {
       setDraft({ ...draft, devices: draft.devices.map((d) => (d.id === selected.id ? { ...d, rack, u: at } : d)) })
       setSel(null)
@@ -391,7 +437,7 @@ function Manual({ util }: { util: number }) {
             </label>
             <p className="muted">정격 {rackKw(draft, rack).toFixed(1)} / {RACK_LIMIT_KW}kW</p>
             {msg && <p className="error" role="alert">{msg}</p>}
-            <button className="primary" disabled={!dirty} onClick={() => { changeLayout(hall, draft); setBase(draft) }}>이 홀에 반영</button>
+            <button className="primary" disabled={!dirty} onClick={() => { changeLayout(hall, draft); setBase(draft); forget('new/', 're/') }}>이 홀에 반영</button>
             <button disabled={!dirty} onClick={() => { setDraft(base); setSel(null) }}>되돌리기</button>
           </div>
         </div>

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { checkFit } from '../src/model/equipment'
+import { checkFit, freeSlots } from '../src/model/equipment'
 import { RACKS } from '../src/model/layout'
 import { addDevices, applyAction, evaluate, forecast, optimizeCooling, optimizeLayout, recommendPlacement } from '../src/sim/analysis'
 import { ThermalEngine } from '../src/sim/engine'
@@ -46,8 +46,21 @@ describe('분석', () => {
     for (const o of [...p.ranking, p.worst!]) console.log(RACKS[o.rack].id, o.u, o.rackInlet.toFixed(2), o.roomMax.toFixed(2), o.reasons.join(' / '))
     expect(p.picks).toHaveLength(2)
     expect(checkFit(e.s.layout, 'gpu', p.picks[0].rack, p.picks[0].u)).toBeNull()
+    let l = e.s.layout
+    for (const o of p.picks) {
+      expect(freeSlots(l, 'gpu', o.rack)).toContain(o.u)
+      l = addDevices(l, 'gpu', [o])
+    }
     expect(p.picks[0].cost).toBeLessThan(p.worst!.cost)
     expect(addDevices(e.s.layout, 'gpu', p.picks).devices).toHaveLength(e.s.layout.devices.length + 2)
+  })
+
+  it('빈 랙을 빼면 장비가 있는 랙에만 추천한다', () => {
+    const used = new Set(e.s.layout.devices.map((d) => d.rack))
+    const p = recommendPlacement(e.s, 'gpu', 2, 0.8, false)
+    expect(p.picks).toHaveLength(2)
+    for (const o of [...p.picks, ...p.ranking, p.worst!]) expect(used.has(o.rack)).toBe(true)
+    p.rackIfPlaced.forEach((v, r) => Number.isFinite(v) && expect(used.has(r)).toBe(true))
   })
 
   it('GPU를 상단에서 하단으로 내리면 그 장비의 온도가 내려간다', () => {
@@ -63,7 +76,7 @@ describe('분석', () => {
     for (const s of p.steps) console.log(s.text, s.roomMax.toFixed(2), s.gain.toFixed(2))
     let l = e.s.layout
     for (const { action: a } of p.steps) {
-      if (a.kind === 'move') expect(checkFit(l, a.type, a.toRack, a.toU, a.device)).toBeNull()
+      if (a.kind === 'move') expect(freeSlots(l, a.type, a.toRack, a.device)).toContain(a.toU)
       l = applyAction(l, a)
     }
     console.log(p.before.maxInlet, p.after.maxInlet, p.evaluated)

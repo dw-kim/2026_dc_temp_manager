@@ -88,6 +88,8 @@ function create() {
     soil: std('#ffffff', 1, 0, { map: tex(strata, 9) }),
     epoxy: std('#ffffff', 0.28, 0.02, { map: tex(noiseTexture('#8fa39b', 0.05), 8) }),
     vinyl: std('#ffffff', 0.4, 0, { map: tex(noiseTexture('#98a3a9', 0.05), 5) }),
+    carpet: std('#ffffff', 0.95, 0, { map: tex(noiseTexture('#74879a', 0.09), 4) }),
+    wood: std('#c49a68', 0.6),
     wall: std('#d3d7d8', 0.85),
     wallCut: std('#59626a', 0.8),
     led: new THREE.MeshBasicMaterial({ color: '#ffffff' }),

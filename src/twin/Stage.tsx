@@ -11,7 +11,7 @@ import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js'
 import { DZ, ROOM, ROWS } from '../model/layout'
 import { useApp } from '../store'
 import { setCutaway } from './cutaway'
-import { hallOrigin, isInside, poseFor, rackPose, type Angle, type Place, type Pose } from './world'
+import { HALL_TURN, isInside, poseFor, rackPose, toLocal, toWorld, type Angle, type Place, type Pose } from './world'
 
 export interface CameraHandle {
   zoom(k: number): void
@@ -87,14 +87,14 @@ export function CameraRig({ place, angle, nonce, focus, ref }: {
       makeDefault
       maxPolarAngle={inside ? Math.PI / 2 + 0.25 : Math.PI / 2 - 0.04}
       minDistance={0.5}
-      maxDistance={260}
+      maxDistance={450}
       onStart={() => (move.current = null)}
     />
   )
 }
 
 /** 장소별 햇빛 그림자 범위(반지름, m) */
-const SPAN: Record<Place, number> = { site: 92, plant: 40, floor: 40, hall: 24, aisle: 1, hot: 1 }
+const SPAN: Record<Place, number> = { site: 140, office: 84, plant: 44, power: 44, floor: 84, area: 68, hall: 24, aisle: 1, hot: 1 }
 
 export function Lights({ place }: { place: Place }) {
   const hall = useApp((s) => s.hall)
@@ -121,9 +121,10 @@ export function Lights({ place }: { place: Place }) {
     const l = sun.current!
     l.target.position.set(c[0], c[1], c[2])
     l.target.updateMatrixWorld()
-    l.position.set(c[0] - 70, c[1] + 115, c[2] + 48)
+    const far = place === 'site' ? 1.8 : 1
+    l.position.set(c[0] - 70 * far, c[1] + 115 * far, c[2] + 48 * far)
     const s = SPAN[place]
-    Object.assign(l.shadow.camera, { left: -s, right: s, top: s, bottom: -s, near: 20, far: 260 })
+    Object.assign(l.shadow.camera, { left: -s, right: s, top: s, bottom: -s, near: 20, far: 260 * far })
     l.shadow.camera.updateProjectionMatrix()
     l.shadow.autoUpdate = false
     l.shadow.needsUpdate = true
@@ -140,16 +141,16 @@ export function Lights({ place }: { place: Place }) {
     }
     if (!inside) return
     // 실내등은 카메라가 있는 통로를 따라다닌다
-    const [ox, oy, oz] = hallOrigin(hall)
-    const aisles = ROWS.slice(1).map((r) => oz + (r.z - 1) * DZ)
-    const z = aisles.reduce((a, b) => (Math.abs(b - camera.position.z) < Math.abs(a - camera.position.z) ? b : a))
-    lamps.current!.position.set(ox + ROOM.w / 2, oy + ROOM.h - 0.45, z)
+    const eye = toLocal(hall, camera.position.toArray())[2]
+    const aisles = ROWS.slice(1).map((r) => (r.z - 1) * DZ)
+    const z = aisles.reduce((a, b) => (Math.abs(b - eye) < Math.abs(a - eye) ? b : a))
+    lamps.current!.position.set(...toWorld(hall, [ROOM.w / 2, ROOM.h - 0.45, z]))
   })
   return (
     <>
       <hemisphereLight args={inside ? ['#f4f8ff', '#8a8f93', 0.9] : ['#dcebfa', '#8b8674', 0.75]} />
       <directionalLight ref={sun} castShadow intensity={inside ? 0 : 2.7} color="#fff3e0" shadow-mapSize={[4096, 4096]} shadow-bias={-0.0004} shadow-normalBias={0.05} />
-      <group ref={lamps}>
+      <group ref={lamps} rotation-y={HALL_TURN}>
         {[-6, -2, 2, 6].map((x) => (
           <pointLight key={x} position={[x, 0, 0]} intensity={inside ? 4.2 : 0} distance={9} decay={1.7} color="#f2f6ff" />
         ))}
@@ -183,7 +184,7 @@ export function Effects({ place }: { place: Place }) {
   }, [composer, size, dpr])
   useEffect(() => () => composer.dispose(), [composer])
   useEffect(() => {
-    const [radius, intensity] = { site: [3.2, 2.6], plant: [1.4, 2.8], floor: [1.4, 2.4], hall: [1, 2.4], aisle: [0.5, 2.4], hot: [0.5, 2.4] }[place]
+    const [radius, intensity] = { site: [3.2, 2.6], office: [1, 2.4], plant: [1.4, 2.8], power: [1.4, 2.8], floor: [1.4, 2.4], area: [1.4, 2.4], hall: [1, 2.4], aisle: [0.5, 2.4], hot: [0.5, 2.4] }[place]
     Object.assign(ao.configuration, { aoRadius: radius, intensity, distanceFalloff: 1 })
   }, [ao, place])
   useFrame((_, dt) => composer.render(dt), 1)

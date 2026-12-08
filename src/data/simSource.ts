@@ -1,55 +1,63 @@
 import { HALLS } from '../model/layout'
 import type { EngineState } from '../sim/engine'
+import type { WireSnapshot } from './sim.worker'
 import type { DataSource, HistoryPoint, Snapshot } from './source'
 
 const TICK = 0.25 // 초
 
+/** 홀을 나눠 맡을 워커 수. 화면을 그릴 코어 하나를 남긴다. */
+export const poolSize = (max: number) => Math.max(2, Math.min(max, (navigator.hardwareConcurrency || 4) - 1))
+
 export function createSimSource(): DataSource {
-  const workers = HALLS.map(() => new Worker(new URL('./sim.worker.ts', import.meta.url), { type: 'module' }))
+  const workers = Array.from({ length: poolSize(HALLS.length) }, () => new Worker(new URL('./sim.worker.ts', import.meta.url), { type: 'module' }))
+  const post = (hall: number, m: object) => workers[hall % workers.length].postMessage({ ...m, hall })
   const pending = new Map<number, (s: EngineState) => void>()
+  const layouts: Snapshot['layout'][] = []
+  /** 워커가 생략한 실장을 채운다 */
+  const full = (hall: number, s: WireSnapshot): Snapshot => ({ ...s, layout: (layouts[hall] = s.layout ?? layouts[hall]) })
   let next = 1
-  let speed = 60 // 실제 1초 = 가상 60초
+  let speed = 1 // 실제 1초에 흐르는 가상 시간(초)
 
   return {
     start(on) {
       const ready: { history: HistoryPoint[]; snap: Snapshot }[] = []
       let snaps: Snapshot[] = []
       let waiting = HALLS.length // 아직 응답하지 않은 홀 수
-      const arrived = (done: () => void) => {
-        if (--waiting === 0) done()
-      }
-      workers.forEach((w, hall) => {
+      for (const w of workers)
         w.onmessage = ({ data }) => {
+          const { hall } = data
           switch (data.type) {
             case 'ready':
-              ready[hall] = data
-              return arrived(() => on.ready(ready))
+              ready[hall] = { history: data.history, snap: full(hall, data.snap) }
+              on.progress(HALLS.length - --waiting)
+              if (!waiting) on.ready(ready)
+              return
             case 'tick':
-              snaps[hall] = data.snap
-              return arrived(() => on.tick(snaps))
+              snaps[hall] = full(hall, data.snap)
+              if (--waiting === 0) on.tick(snaps)
+              return
             case 'update':
-              return on.update(hall, data.snap)
+              return on.update(hall, full(hall, data.snap))
             case 'state':
               pending.get(data.id)?.(data.value)
               pending.delete(data.id)
           }
         }
-        w.postMessage({ type: 'init', hall })
-      })
+      for (const h of HALLS) post(h.index, { type: 'init' })
       // 전 홀이 직전 구간을 끝냈을 때만 다음 구간을 보내므로 홀 사이의 시각이 어긋나지 않는다
       setInterval(() => {
         if (!speed || waiting) return
         waiting = HALLS.length
         snaps = []
-        for (const w of workers) w.postMessage({ type: 'tick', adv: speed * TICK })
+        for (const h of HALLS) post(h.index, { type: 'tick', adv: speed * TICK })
       }, TICK * 1000)
     },
     setSpeed: (v) => (speed = v),
-    send: (hall, c) => workers[hall].postMessage(c),
+    send: post,
     state: (hall) =>
       new Promise((resolve) => {
         pending.set(next, resolve)
-        workers[hall].postMessage({ type: 'state', id: next++ })
+        post(hall, { type: 'state', id: next++ })
       }),
   }
 }

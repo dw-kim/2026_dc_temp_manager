@@ -10,7 +10,18 @@ const UP = new THREE.Vector3(0, 1, 0)
 export class Batch {
   private parts = new Map<MatName, THREE.BufferGeometry[]>()
 
+  private dx = 0
+  private dz = 0
+
+  /** 이후에 놓는 부품의 원점. 같은 설비를 여러 자리에 되풀이할 때 쓴다. */
+  at(dx: number, dz = 0) {
+    this.dx = dx
+    this.dz = dz
+    return this
+  }
+
   add(mat: MatName, g: THREE.BufferGeometry) {
+    if (this.dx || this.dz) g.translate(this.dx, 0, this.dz)
     const list = this.parts.get(mat)
     if (list) list.push(g)
     else this.parts.set(mat, [g])

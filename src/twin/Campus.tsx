@@ -1,4 +1,4 @@
-/** 부지: 잘라낸 지면, 도로와 주차장, 비상발전기와 변전 설비, 조경 */
+/** 부지: 잘라낸 지면, 도로와 주차장, 154kV 변전소와 배전 설비, 조경 */
 import { useLayoutEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
@@ -6,28 +6,41 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { hash } from '../model/equipment'
 import { Batch, Batched, once } from './batch'
 import { materials } from './materials'
+import { drawSubstation } from './substation'
 import { noiseTexture } from './textures'
+import { BUILDING, ZONE } from './world'
 
-const LAND = { x0: -72, x1: 72, z0: -46, z1: 58 }
+const FRONT = [ZONE.x0, ZONE.x1]
+/** 건물 앞뒤 시설이 건물 깊이에 맞춰 물러나는 거리 */
+const F = BUILDING.z1 - ZONE.z1
+const LAND = { x0: -134, x1: 134, z0: -46 - F, z1: 58 + F }
+/** 건물 둘레 포장의 반폭과, 그 바깥을 도는 길의 중심 */
+const AX = 62.5
+const RX = AX + 3.25
 type Rect = [x0: number, z0: number, x1: number, z1: number]
 
 const ROADS: Rect[] = [
-  [-72, 44, 72, 53], // 앞 도로
-  [-37, -35, -30.5, 44],
-  [30.5, -35, 37, 44],
-  [-30.5, -35, 30.5, -28.5],
-  [-30.5, 28, 30.5, 34.5],
+  [LAND.x0, 44 + F, LAND.x1, 53 + F], // 앞 도로
+  [-RX - 3.25, -35 - F, -AX, 44 + F],
+  [AX, -35 - F, RX + 3.25, 44 + F],
+  [-AX, -35 - F, AX, -28.5 - F],
+  [-AX, 28 + F, AX, 34.5 + F],
 ]
-const PARKING: Rect = [37, 4, 66, 38]
-const YARDS: Rect[] = [[-68, -38, -40, 4], [40, -40, 68, -4]]
-const APRON: Rect = [-30.5, -28.5, 30.5, 28]
-const SITE_IN: Rect = [-70, -42, 70, 41]
+const PARKING: Rect = [RX + 3.25, 25, 130, 40.5]
+const YARDS: Rect[] = [[-117, -42.5, -71.5, 40.8], [72, -41, 130, 24.5]]
+const APRON: Rect = [-AX, -28.5 - F, AX, 28 + F]
+const SITE_IN: Rect = [-132, -44 - F, 132, 41.5 + F]
+const WALKS = FRONT.map((w): Rect => [w - 3, 28 + F, w + 3, 44 + F])
+/** 같은 설비를 되풀이하는 간격 */
+const SUBSTATIONS = [33, 62].flatMap((dx) => [0, 19.5].map((dz) => [dx, dz]))
+const WATER = [33, 62].flatMap((dx) => [17, 29.5].map((dz) => [dx, dz]))
+const PARK_ROWS = [25, 34.8]
 
 const slots: { x: number; z: number; r: number }[] = []
-for (const [z, r] of [[7.5, 0], [17.5, Math.PI], [23, 0], [34.5, Math.PI]] as const) for (let i = 0; i < 10; i++) slots.push({ x: 39.4 + i * 2.7, z, r })
+for (const [k, z] of PARK_ROWS.entries()) for (let i = 0; i < 20; i++) slots.push({ x: 75 + i * 2.7, z: z + 2.7, r: k * Math.PI })
 const CARS = [
   ...slots.filter((_, i) => hash(i * 7 + 3) > 0.35),
-  { x: -20, z: 46.6, r: Math.PI / 2 }, { x: 26, z: 50.6, r: -Math.PI / 2 }, { x: 55, z: 46.6, r: Math.PI / 2 }, { x: 33, z: 20, r: 0 },
+  { x: -20, z: 46.6 + F, r: Math.PI / 2 }, { x: 26, z: 50.6 + F, r: -Math.PI / 2 }, { x: 55, z: 46.6 + F, r: Math.PI / 2 }, { x: RX - 0.8, z: 20, r: 0 }, { x: -84, z: 50.6 + F, r: -Math.PI / 2 }, { x: 98, z: 46.6 + F, r: Math.PI / 2 },
 ]
 
 const ground = once(() => {
@@ -38,61 +51,38 @@ const ground = once(() => {
   // 겹치는 면이 깜박이지 않도록 조금씩 높이를 다르게 둔다
   b.span('paving', APRON[0], 0, APRON[1], APRON[2], 0.1, APRON[3])
   for (const r of ROADS) b.span('asphalt', r[0], 0, r[1], r[2], 0.05, r[3])
-  for (const x of [-33.75, 33.75]) b.span('asphalt', x - 3.25, 0, 43.9, x + 3.25, 0.051, 44.1)
+  for (const x of [-RX, RX]) b.span('asphalt', x - 3.25, 0, 43.9 + F, x + 3.25, 0.051, 44.1 + F)
   b.span('asphalt', PARKING[0], 0, PARKING[1], PARKING[2], 0.045, PARKING[3])
   for (const y of YARDS) b.span('gravel', y[0], 0, y[1], y[2], 0.06, y[3])
   // 차선
-  for (let x = x0 + 2; x < x1 - 3; x += 6) b.span('marking', x, 0.05, 48.4, x + 3, 0.06, 48.6)
-  for (const z of [44.4, 52.6]) b.span('marking', x0, 0.05, z - 0.07, x1, 0.06, z + 0.07)
-  for (const x of [-33.75, 33.75]) for (let z = -30; z < 26; z += 5) b.span('marking', x - 0.07, 0.05, z, x + 0.07, 0.06, z + 2.4)
-  for (let i = 0; i < 10; i++) b.span('marking', -33.75 - 2.8 + i * 0.6, 0.05, 35.6, -33.75 - 2.5 + i * 0.6, 0.062, 38.2)
-  for (const z of [4.8, 14.8, 20.3, 31.8])
-    for (let i = 0; i <= 10; i++) {
-      const x = 38.05 + i * 2.7
+  for (let x = x0 + 2; x < x1 - 3; x += 6) b.span('marking', x, 0.05, 48.4 + F, x + 3, 0.06, 48.6 + F)
+  for (const z of [44.4 + F, 52.6 + F]) b.span('marking', x0, 0.05, z - 0.07, x1, 0.06, z + 0.07)
+  for (const x of [-RX, RX]) for (let z = -30 - F; z < 26 + F; z += 5) b.span('marking', x - 0.07, 0.05, z, x + 0.07, 0.06, z + 2.4)
+  for (let i = 0; i < 10; i++) b.span('marking', -RX - 2.8 + i * 0.6, 0.05, 35.6 + F, -RX - 2.5 + i * 0.6, 0.062, 38.2 + F)
+  for (const z of PARK_ROWS)
+    for (let i = 0; i <= 20; i++) {
+      const x = 73.65 + i * 2.7
       b.span('marking', x - 0.06, 0.045, z, x + 0.06, 0.055, z + 5.4)
     }
   // 경계석
-  for (const [ax, az, bx, bz] of [[-30.5, -28.5, 30.5, -28.3], [-30.5, 27.8, 30.5, 28], [-30.7, -28.5, -30.4, 28], [30.4, -28.5, 30.7, 28]]) b.span('concrete', ax, 0, az, bx, 0.18, bz)
-  for (const [ax, bx] of [[-72, -37], [-30.5, 30.5], [37, 72]]) b.span('concrete', ax, 0, 43.8, bx, 0.16, 44)
-  b.span('paving', -3, 0.1, 28, 3, 0.12, 44)
+  for (const [ax, az, bx, bz] of [[-AX, -28.5 - F, AX, -28.3 - F], [-AX, 27.8 + F, AX, 28 + F], [-AX - 0.2, -28.5 - F, -AX + 0.1, 28 + F], [AX - 0.1, -28.5 - F, AX + 0.2, 28 + F]]) b.span('concrete', ax, 0, az, bx, 0.18, bz)
+  for (const [ax, bx] of [[x0, -RX - 3.25], [-AX, AX], [RX + 3.25, x1]]) b.span('concrete', ax, 0, 43.8 + F, bx, 0.16, 44 + F)
+  for (const r of WALKS) b.span('paving', r[0], 0.1, r[1], r[2], 0.12, r[3])
   // 건물 앞 화단
-  for (const [a, c] of [[-23, -8], [8, 10.2], [21, 24]]) {
-    b.span('concrete', a, 0.1, 21.6, c, 0.5, 24.4)
-    b.span('grass', a + 0.2, 0.5, 21.8, c - 0.2, 0.53, 24.2)
+  for (const w of FRONT) for (const [a, c] of [[w - 23, w - 8], [w + 8, w + 10.2], [w + 21, w + 24]]) {
+    b.span('concrete', a, 0.1, 21.6 + F, c, 0.5, 24.4 + F)
+    b.span('grass', a + 0.2, 0.5, 21.8 + F, c - 0.2, 0.53, 24.2 + F)
   }
   return b.build()
 })
 
 const facilities = once(() => {
   const b = new Batch()
-  // 비상발전기 6대
-  for (let i = 0; i < 6; i++) {
-    const z = -34.5 + i * 5.6
-    b.span('concrete', -61, 0, z - 2, -45, 0.35, z + 2)
-    b.span('facade', -60, 0.6, z - 1.5, -47, 3.8, z + 1.5)
-    b.span('darkSteel', -60.1, 0.35, z - 1.55, -46.9, 0.62, z + 1.55)
-    b.span('louver', -60.08, 1, z - 1.2, -59.9, 3.4, z + 1.2)
-    b.span('louver', -47.1, 1, z - 1.2, -46.92, 3.4, z + 1.2)
-    for (let k = 0; k < 4; k++) {
-      b.span('gray', -58.4 + k * 2.8, 0.9, z + 1.5, -56.4 + k * 2.8, 3.4, z + 1.54)
-      b.box('darkSteel', -56.7 + k * 2.8, 2.1, z + 1.58, 0.06, 0.4, 0.06)
-    }
-    b.cyl('gray', [-56.5, 4.35, z], [-52, 4.35, z], 0.5, 22)
-    b.pipe('steel', [[-52, 4.35, z], [-51, 4.35, z], [-51, 6.6, z]], 0.2)
-    for (const x of [-55.5, -53]) b.box('darkSteel', x, 3.95, z, 0.2, 0.4, 0.8)
-    b.pipe('fuel', [[-47, 0.75, z + 0.9], [-43.4, 0.75, z + 0.9]], 0.07, false)
-  }
-  b.pipe('fuel', [[-43.4, 0.75, -34], [-43.4, 0.75, 9], [-50, 0.75, 9]], 0.1)
-  // 연료탱크
-  for (const z of [9, 14]) {
-    b.span('concrete', -64, 0, z - 2, -49.5, 0.4, z + 2)
-    b.cyl('white', [-62.4, 2.1, z], [-51.2, 2.1, z], 1.45, 34)
-    for (const x of [-62.4, -51.2]) b.add('white', new THREE.SphereGeometry(1.45, 28, 18).scale(0.35, 1, 1).translate(x, 2.1, z))
-    for (const x of [-60, -53.6]) b.box('concrete', x, 0.75, z, 0.6, 0.9, 2.4)
-    for (const x of [-61, -57, -53]) b.cyl('steel', [x, 2.1, z], [x + 0.08, 2.1, z], 1.47, 34)
-    b.box('steel', -57, 3.65, z, 6, 0.08, 0.9)
-  }
-  // 변전 설비
+  b.at(-94)
+  drawSubstation(b)
+  // 22.9kV 배전 설비
+  for (const [dx, dz] of SUBSTATIONS) {
+  b.at(dx, dz)
   for (let i = 0; i < 3; i++) {
     const x = 45.5 + i * 8.4
     b.span('concrete', x - 2.6, 0, -35.5, x + 2.6, 0.4, -29.5)
@@ -115,7 +105,10 @@ const facilities = once(() => {
     b.box('louver', 43.5 + i * 3.5, 0.9, -22.57, 2.4, 0.8, 0.06)
     b.box('darkSteel', 43.5 + i * 3.5, 2.8, -24, 3.5, 0.14, 3)
   }
+  }
   // 보충수 탱크
+  for (const [dx, dz] of WATER) {
+  b.at(dx, dz)
   for (const x of [47, 60]) {
     b.cyl('concrete', [x, 0, -13], [x, 0.4, -13], 5.1, 48)
     b.cyl('white', [x, 0.4, -13], [x, 7, -13], 4.6, 56)
@@ -126,7 +119,9 @@ const facilities = once(() => {
     for (const e of [-0.25, 0.25]) b.box('steel', x + e, 3.8, -8.3, 0.05, 7.4, 0.05)
   }
   b.pipe('supply', [[47, 0.9, -8.5], [47, 0.9, -6], [60, 0.9, -6], [60, 0.9, -8.5]], 0.2)
+  }
   // 경비실, 정문, 담장
+  b.at(33.75 - RX, F)
   b.span('concrete', -27.5, 0, 36.6, -21.5, 0.3, 41)
   b.span('facade', -27, 0.3, 37, -22, 1.2, 40.6)
   b.span('glass', -26.95, 1.2, 37.05, -22.05, 2.5, 40.55)
@@ -134,6 +129,7 @@ const facilities = once(() => {
   for (const x of [-37.5, -30]) b.box('fuel', x, 0.6, 39.6, 0.4, 1.2, 0.4)
   b.box('white', -34, 1.1, 39.6, 6.8, 0.1, 0.08)
   for (let i = 0; i < 4; i++) b.box('fire', -36.6 + i * 1.7, 1.1, 39.6, 0.7, 0.104, 0.084)
+  b.at(0)
   const [fx0, fz0, fx1, fz1] = SITE_IN
   const fence = (ax: number, az: number, bx: number, bz: number) => {
     const n = Math.round(Math.hypot(bx - ax, bz - az) / 3)
@@ -143,12 +139,12 @@ const facilities = once(() => {
   fence(fx0, fz0, fx1, fz0)
   fence(fx0, fz0, fx0, fz1)
   fence(fx1, fz0, fx1, fz1)
-  fence(fx0, fz1, -38, fz1)
-  fence(-29.5, fz1, 29.5, fz1)
-  fence(38, fz1, fx1, fz1)
+  fence(fx0, fz1, -RX - 4.25, fz1)
+  fence(-RX + 4.25, fz1, RX - 4.25, fz1)
+  fence(RX + 4.25, fz1, fx1, fz1)
   // 가로등
-  for (const [x, z, d] of [[-60, 43, 1], [-42, 43, 1], [-12, 43, 1], [12, 43, 1], [46, 43, 1], [64, 43, 1], [-29.3, -20, -1], [-29.3, 10, -1], [29.3, -20, 1], [29.3, 10, 1], [51.5, 19, 1]]) {
-    const horizontal = z === 43
+  for (const [x, z, d] of [...[-117, -95, -75, -42, -14, 14, 42, 75, 95, 117].map((x) => [x, 43 + F, 1]), ...[-35, 0, 30].flatMap((z) => [[1.2 - AX, z, -1], [AX - 1.2, z, 1]])]) {
+    const horizontal = z === 43 + F
     b.cyl('gray', [x, 0, z], [x, 6.5, z], 0.09, 10, 0.06)
     const e: [number, number, number] = horizontal ? [x, 6.7, z + 1.6] : [x + d * 1.6, 6.7, z]
     b.cyl('gray', [x, 6.5, z], e, 0.05, 8)
@@ -161,21 +157,21 @@ const facilities = once(() => {
 const inRect = (x: number, z: number, r: Rect, m: number) => x > r[0] - m && x < r[2] + m && z > r[1] - m && z < r[3] + m
 const TREES = (() => {
   const out: { x: number; z: number; s: number; k: number }[] = []
-  for (let i = 0; i < 900 && out.length < 170; i++) {
+  for (let i = 0; i < 2000 && out.length < 320; i++) {
     const x = LAND.x0 + 3 + hash(i * 3.1) * (LAND.x1 - LAND.x0 - 6)
     const z = LAND.z0 + 2.5 + hash(i * 5.7 + 40) * (LAND.z1 - LAND.z0 - 5)
-    if ([...ROADS, PARKING, ...YARDS, APRON, [-29, 35, -20, 43] as Rect, [-66, 5, -42, 18] as Rect, [-4, 28, 4, 44] as Rect].some((r) => inRect(x, z, r, 2.2))) continue
+    if ([...ROADS, PARKING, ...YARDS, APRON, [4 - RX, 35 + F, 14 - RX, 43 + F] as Rect, ...WALKS, [-102, LAND.z0, -86, -42] as Rect].some((r) => inRect(x, z, r, 2.2))) continue
     if (out.some((t) => Math.hypot(t.x - x, t.z - z) < 3)) continue
     out.push({ x, z, s: 0.75 + hash(i + 11) * 0.7, k: hash(i + 77) })
   }
-  for (let i = 0; i < 6; i++) out.push({ x: -21.8 + i * 2.5, z: 23, s: 0.5, k: hash(i + 500) })
+  for (const w of FRONT) for (let i = 0; i < 6; i++) out.push({ x: w - 21.8 + i * 2.5, z: 23 + F, s: 0.5, k: hash(i + 500) })
   return out
 })()
 
 const foliage = once(() => {
   const parts = Array.from({ length: 7 }, (_, i) => {
     const r = 0.95 + hash(i + 5) * 0.55
-    const g = new THREE.IcosahedronGeometry(r, 3)
+    const g = new THREE.IcosahedronGeometry(r, 2)
     const p = g.attributes.position
     const n = g.attributes.normal
     const v = new THREE.Vector3()

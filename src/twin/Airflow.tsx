@@ -8,13 +8,17 @@ import { Particles, STRIDE, TRAIL } from './particles'
 import { isInside, type Place } from './world'
 
 /** 장소별 입자 수, 굵기(m), 최소 굵기(픽셀). 통로에서는 눈앞의 공간만 보이므로 촘촘히 뿌린다. */
-const STYLE = { far: [1100, 0.016, 0.95], hall: [1800, 0.016, 1.1], inside: [5500, 0.011, 0.9] }
-/** 실제 풍속 대비 재생 배속 */
-export const PLAYBACK = 2
+const STYLE = { far: [550, 0.016, 0.95], hall: [1800, 0.016, 1.1], inside: [5500, 0.011, 0.9] }
+/** 재생 배속별 화살표 속도(계산된 풍속의 배수). 60배를 그대로 쓰면 눈으로 좇을 수 없어 줄여서 올린다. */
+const PACE: Record<number, number> = { 0: 0, 1: 1, 10: 2, 60: 4, 300: 8 }
+export const usePace = () => useApp((s) => PACE[s.speed] ?? 1)
+/** 입자를 한 번에 옮기는 최대 시간(s). 더 길면 칸을 건너뛴다. */
+const MAX_STEP = 0.1
 
 /** 입자마다 궤적 띠와 화살촉을 그린다. 색은 그 지점의 공기 온도다. */
 export function Airflow({ hall, place, map }: { hall: number; place: Place; map: THREE.Texture }) {
   const snap = useApp((s) => s.halls[hall].snap)
+  const pace = usePace()
   const [count, width, minPx] = STYLE[isInside(place) ? 'inside' : place === 'hall' ? 'hall' : 'far']
   const height = useThree((s) => s.size.height)
   const { particles, tex, geo, mat } = useMemo(() => {
@@ -56,6 +60,7 @@ export function Airflow({ hall, place, map }: { hall: number; place: Place; map:
           float dist = length(world.xyz - cameraPosition);
           float w = max(uW, uPx * dist * uMinPx);
           vec3 d = n == 0 ? dir.xyz : at(n - 1).xyz - at(n + 1).xyz;
+          d = mat3(modelMatrix) * d;
           d = length(d) > 1e-4 ? normalize(d) : vec3(0.0, 1.0, 0.0);
           vec3 side = cross(d, cameraPosition - world.xyz);
           side = length(side) > 1e-4 ? normalize(side) : vec3(1.0, 0.0, 0.0);
@@ -85,8 +90,10 @@ export function Airflow({ hall, place, map }: { hall: number; place: Place; map:
   const still = useMemo(() => matchMedia('(prefers-reduced-motion: reduce)').matches, [])
   useFrame(({ camera }, dt) => {
     mat.uniforms.uPx.value = (2 * Math.tan(((camera as THREE.PerspectiveCamera).fov * Math.PI) / 360)) / height
-    if (still) return
-    particles.step(Math.min(dt, 0.05) * PLAYBACK)
+    if (still || !pace) return
+    const t = Math.min(dt, 0.05) * pace
+    const n = Math.ceil(t / MAX_STEP)
+    for (let i = 0; i < n; i++) particles.step(t / n)
     tex.needsUpdate = true
   })
   return <mesh geometry={geo} material={mat} frustumCulled={false} renderOrder={3} raycast={() => null} />

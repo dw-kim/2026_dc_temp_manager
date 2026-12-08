@@ -18,9 +18,21 @@ import { RACK_U, defaultLayout, hash, levelShares, occupancy, spec, type Layout 
 /** 공기의 부피 열용량, kW per (m3/s · K) */
 export const RHO_CP = 1.2 * 1.006
 const VOL = DX * DY * DZ
+/**
+ * 실내 공기와 함께 데워지고 식는 랙 철판·벽·천장까지 더한 열용량 배율(공기만이면 1).
+ * 공기는 홀당 약 2MJ/K인데 랙 240대의 철판만 약 15MJ/K다. 정상상태에는 영향이 없다.
+ */
+const ROOM_MASS = 8
 const MIX = 0.03 // 난류 확산계수 m2/s
 const SERVER_TAU = 300 // s
-const CRAC_TAU = 90 // s
+/** 급기온도가 설정을 따라가는 시간. 냉수밸브는 온도가 출렁이지 않게 천천히 여닫는다. */
+export const CRAC_TAU = 240 // s
+/** 송풍기가 정지에서 최대 풍량까지 가속하는 시간 */
+const FAN_RAMP = 60 // s
+/** 이중마루를 지나는 급기와 열을 주고받는 슬래브·바닥판 (CRAC 한 대 몫). 열전달 kW/K, 열용량 kJ/K */
+const FLOOR_AREA = (NX * DX * NZ * DZ) / CRACS.length
+const FLOOR_UA = 2 * FLOOR_AREA * 0.008
+const FLOOR_C = FLOOR_AREA * (0.05 * 2300 * 0.88 + 45 * 0.7)
 const CONTAINMENT_LEAK = 0.02
 const UTIL_HISTORY = 10 // 분
 
@@ -57,6 +69,9 @@ export interface EngineState {
   util: Float64Array
   noise: Float64Array
   supplyT: Float64Array
+  /** CRAC별 실제 풍량(0..1)과 급기가 지나는 바닥 구조물 온도 */
+  fan: Float64Array
+  floorT: Float64Array
   dew: number
   controls: Controls
   surges: SurgeEvent[]
@@ -197,6 +212,8 @@ export class ThermalEngine {
   /** 랙×층 흡기 온도 */
   inletT = new Float64Array(NR * RACK_LEVELS)
   returnT = new Float64Array(CRACS.length)
+  /** 지금 용량과 설정으로 급기온도가 향하는 값 */
+  supplyGoal = new Float64Array(CRACS.length)
   flux = [new Float64Array(N), new Float64Array(N), new Float64Array(N)]
   /** 장비가 걸쳐 있는 격자: 흡배기 위치(k)와 비율 */
   private spans: { k: number; f: number }[][] = []
@@ -233,6 +250,8 @@ export class ThermalEngine {
         util: new Float64Array(n).fill(0.5),
         noise: new Float64Array(n),
         supplyT: new Float64Array(CRACS.length).fill(19),
+        fan: new Float64Array(CRACS.length).fill(FAN[profile]),
+        floorT: new Float64Array(CRACS.length).fill(20),
         dew: 10,
         controls: defaultControls(profile),
         surges: [],
@@ -243,6 +262,7 @@ export class ThermalEngine {
     this.indexLayout()
     this.applyLoad()
     this.updateInlets()
+    this.supplyGoal.set(this.s.supplyT)
   }
 
   /** 실장 변경. 남아 있는 장비의 열 상태는 id로 이어받는다. */
@@ -350,8 +370,15 @@ export class ThermalEngine {
   }
 
   cracFlow(c: number) {
-    const k = this.s.controls.cracs[c]
-    return k.on ? CRACS[c].maxFlow * k.fan : 0
+    return CRACS[c].maxFlow * this.s.fan[c]
+  }
+  /** 송풍기는 설정 풍량까지 일정한 빠르기로 가감속한다 */
+  private rampFans(dt: number) {
+    const { fan, controls } = this.s
+    controls.cracs.forEach((k, c) => {
+      const d = (k.on ? k.fan : 0) - fan[c]
+      fan[c] = Math.abs(d) <= dt / FAN_RAMP ? (k.on ? k.fan : 0) : fan[c] + (Math.sign(d) * dt) / FAN_RAMP
+    })
   }
 
   // ── 기류 ─────────────────────────────────────────────────
@@ -490,7 +517,8 @@ export class ThermalEngine {
     const T = s.T
     const server0 = s.serverT.slice()
     const supply0 = s.supplyT.slice()
-    const inertia = VOL / dt
+    const floor0 = s.floorT.slice()
+    const inertia = (ROOM_MASS * VOL) / dt
     const { adj } = s.controls.containment ? STENCIL.contained : STENCIL.open
     const { coef, coefSum, src, srcHeat, spanAt, spanK, spanF } = this
     // 랙 내부·막힌 칸을 뺀 배열에서 반복하고 끝에 되돌려 쓴다
@@ -523,12 +551,18 @@ export class ThermalEngine {
         for (const i of cells) ret += x[toOpen[i]] / cells.length
         this.returnT[c] = ret
         if (q === 0) {
+          this.supplyGoal[c] = ret
           s.supplyT[c] = lag(supply0[c], ret, aC)
           continue
         }
         const floor = ret - CRACS[c].capacityKw / (RHO_CP * q)
-        s.supplyT[c] = lag(supply0[c], Math.min(ret, Math.max(s.controls.cracs[c].setpoint, floor)), aC)
-        for (let t = 0; t < tileCells.length; t++) this.srcHeat[tileCells[t]] += q * plenum[c][t] * s.supplyT[c]
+        this.supplyGoal[c] = Math.min(ret, Math.max(s.controls.cracs[c].setpoint, floor))
+        s.supplyT[c] = lag(supply0[c], this.supplyGoal[c], aC)
+        // 바닥 구조물이 급기의 변화를 일부 붙잡았다가 몇 시간에 걸쳐 따라온다
+        const touch = 1 - Math.exp(-FLOOR_UA / (RHO_CP * q))
+        s.floorT[c] = lag(floor0[c], s.supplyT[c], (dt * RHO_CP * q * touch) / FLOOR_C)
+        const out = s.supplyT[c] + touch * (s.floorT[c] - s.supplyT[c])
+        for (let t = 0; t < tileCells.length; t++) this.srcHeat[tileCells[t]] += q * plenum[c][t] * out
       }
       delta = 0
       const back = sweep % 2 === 1
@@ -576,6 +610,7 @@ export class ThermalEngine {
     this.s.t += dt
     this.updateWorkload(dt)
     this.applyLoad()
+    this.rampFans(dt)
     this.solveFlow()
     this.solveTemperature(dt, 60, 2e-3)
   }
@@ -584,6 +619,7 @@ export class ThermalEngine {
   stepFixedLoad(dt: number) {
     this.s.t += dt
     this.applyLoad()
+    this.rampFans(dt)
     this.solveFlow()
     this.solveTemperature(dt, 60, 2e-3)
   }
@@ -591,6 +627,7 @@ export class ThermalEngine {
   /** 현재 부하·설정에서의 정상상태 */
   solveSteady(tol = 1e-3) {
     this.applyLoad()
+    this.rampFans(Infinity)
     this.solveFlow(true)
     return this.solveTemperature(Infinity, 4000, tol)
   }
@@ -623,9 +660,7 @@ export class ThermalEngine {
     let chiller = 0
     const outdoor = this.outdoorT()
     for (let c = 0; c < CRACS.length; c++) {
-      const k = this.s.controls.cracs[c]
-      if (!k.on) continue
-      const fan = CRACS[c].maxFanKw * k.fan ** 3
+      const fan = CRACS[c].maxFanKw * this.s.fan[c] ** 3
       const cop = clamp(4 * (1 + 0.03 * (this.s.supplyT[c] - 18)) * (1 - 0.012 * (outdoor - 20)), 2, 8)
       fans += fan
       chiller += (this.cracHeat(c) + fan) / cop

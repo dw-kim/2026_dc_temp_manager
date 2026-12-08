@@ -4,16 +4,17 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { RACK_U } from '../model/equipment'
-import { BLOCK, BLOCK_X0, COLD_AISLES, CRACS, DX, DY, DZ, LIMITS, NR, NX, NZ, RACKS, RACK_LEVELS, ROOM, ROWS, TILES } from '../model/layout'
+import { BLOCK, BLOCK_X0, COLD_AISLES, CRACS, DX, DY, DZ, HALLS_PER_AREA, LIMITS, NR, NX, NZ, RACKS, RACK_LEVELS, ROOM, ROWS, TILES } from '../model/layout'
 import { useApp } from '../store'
 import { EQUIP } from '../ui/format'
-import { Airflow } from './Airflow'
+import { addedBox, useAdded } from './added'
+import { Airflow, usePace } from './Airflow'
 import { Batch, Batched, once } from './batch'
 import { cuttable, isCut } from './cutaway'
 import { HeatVolume, Slice, type SliceMode } from './HeatVolume'
 import { materials } from './materials'
 import { CABLE_VARIANTS, FACES, LABELS, createCableAtlas, createColormap, createFaceAtlas, createFloorTexture, createLabelAtlas, createRackMap, createTextTexture, fillRackMap } from './textures'
-import { PLENUM_H, hallOrigin, isInside, type Place } from './world'
+import { AREA_L, HALL_TURN, PLENUM_H, isInside, toWorld, type Place } from './world'
 
 export type Look = 'real' | 'thermal' | 'alert'
 export interface Layers {
@@ -397,19 +398,19 @@ function Floor({ clear }: { clear: boolean }) {
   )
 }
 
-/** 안쪽에서만 보이는 벽과 천장 */
+/** 안쪽에서만 보이는 구역의 벽과 천장. 구역의 첫 홀이 그린다. */
 function Shell() {
   const mats = useMemo(() => {
     const tile = createFloorTexture(false)
-    tile.repeat.set(NX / 2, NZ / 2)
+    tile.repeat.set(NX / 2, AREA_L / DZ / 2)
     const wall = new THREE.MeshStandardMaterial({ color: '#d5d8d9', roughness: 0.9, side: THREE.BackSide })
     const top = new THREE.MeshStandardMaterial({ map: tile, color: '#e8eaeb', roughness: 0.95, side: THREE.BackSide })
     const bottom = new THREE.MeshBasicMaterial({ visible: false })
     return [wall, wall, top, bottom, wall, wall]
   }, [])
   return (
-    <mesh material={mats} position={[ROOM.w / 2, ROOM.h / 2, ROOM.d / 2]} raycast={() => null}>
-      <boxGeometry args={[ROOM.w, ROOM.h, ROOM.d]} />
+    <mesh material={mats} position={[ROOM.w / 2, ROOM.h / 2, AREA_L / 2]} raycast={() => null}>
+      <boxGeometry args={[ROOM.w, ROOM.h, AREA_L]} />
     </mesh>
   )
 }
@@ -426,13 +427,16 @@ const cracOutline = once(() => new THREE.EdgesGeometry(new THREE.BoxGeometry(2 *
 /** 풍량만큼 도는 흡입 팬과 운전 표시등 */
 function Cracs({ hall, selected, onPick }: { hall: number; selected: number[]; onPick(hall: number, crac: number): void }) {
   const controls = useApp((s) => s.halls[hall].snap.controls.cracs)
+  const units = useApp((s) => s.halls[hall].snap.cracs)
+  // 너무 빠르면 날개가 거꾸로 도는 것처럼 보인다
+  const pace = Math.min(2, usePace())
   const fans = useRef<THREE.InstancedMesh>(null)
   const angle = useMemo(() => new Float32Array(CRACS.length), [])
   const o = useMemo(() => new THREE.Object3D(), [])
   const still = useMemo(() => matchMedia('(prefers-reduced-motion: reduce)').matches, [])
   useFrame((_, dt) => {
     CRACS.forEach((c, i) => {
-      if (controls[i].on && !still) angle[i] += Math.min(dt, 0.1) * controls[i].fan * 11
+      if (!still) angle[i] += Math.min(dt, 0.1) * units[i].fan * 11 * pace
       for (const e of [0, 1]) {
         o.position.set((c.x + 1) * DX, RACK_H + 0.01, mid(c.z) + (e ? 0.28 : -0.28))
         o.rotation.y = -angle[i]
@@ -497,6 +501,20 @@ const containment = once(() => {
   return b.build()
 })
 
+/** 새로 넣은 장비의 테두리. 막 넣은 장비는 차가워서 열화상 색만으로는 빈 자리와 구분되지 않는다. */
+function Added({ hall }: { hall: number }) {
+  return useAdded(hall).map((d) => {
+    const { center: [x, y, z], w, h } = addedBox(d)
+    const T = 0.018
+    return [[0, h / 2, w, T], [0, -h / 2, w, T], [w / 2, 0, T, h + T], [-w / 2, 0, T, h + T]].map(([dx, dy, sx, sy], i) => (
+      <mesh key={d.id + i} position={[x + dx, y + dy, z]} raycast={() => null}>
+        <boxGeometry args={[sx, sy, T]} />
+        <meshBasicMaterial color="#ffffff" toneMapped={false} />
+      </mesh>
+    ))
+  })
+}
+
 export function Hall({ hall, place, focus, layers, cracs, onPick, onCrac }: {
   hall: number
   place: Place
@@ -517,9 +535,9 @@ export function Hall({ hall, place, focus, layers, cracs, onPick, onCrac }: {
     fillRackMap(tex.rack, snap.layout, snap.deviceT, (r, u) => snap.inletT[r * RACK_LEVELS + Math.floor((u * RACK_LEVELS) / RACK_U)])
   }, [snap, tex])
   return (
-    <group position={hallOrigin(hall)}>
+    <group position={toWorld(hall, [0, 0, 0])} rotation-y={HALL_TURN}>
       <Floor clear={layers.underfloor} />
-      {inside && <Shell />}
+      {inside && hall % HALLS_PER_AREA === 0 && <Shell />}
       <RackBodies hall={hall} selected={open} onPick={onPick} />
       <RackDoors rear={false} open={place === 'hot' ? -1 : open} />
       <RackDoors rear open={place === 'hot' ? open : -1} />
@@ -528,6 +546,7 @@ export function Hall({ hall, place, focus, layers, cracs, onPick, onCrac }: {
       <mesh geometry={labelGeometry()} dispose={null} raycast={() => null}>
         <primitive object={labelMaterial} attach="material" />
       </mesh>
+      <Added hall={hall} />
       <Batched built={fixtures()} />
       {layers.overhead && <Batched built={overhead()} />}
       {inside && <Batched built={ceiling()} cast={false} />}
