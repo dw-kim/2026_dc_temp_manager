@@ -11,6 +11,8 @@ npm test         # 열 해석·분석 테스트
 npm run build    # 타입 검사 + 배포용 빌드 (dist/)
 ```
 
+`main`에 푸시하면 GitHub Actions(`.github/workflows/deploy.yml`)가 테스트와 빌드를 거쳐 GitHub Pages에 배포합니다. 사이트는 저장소 이름 아래 경로(`https://<계정>.github.io/<저장소>/`)에 열리며, 빌드할 때 `BASE_PATH`로 그 경로를 줍니다.
+
 ## 화면
 
 | 탭 | 내용 |
