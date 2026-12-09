@@ -107,10 +107,12 @@ interface ElevationProps {
   rack: number
   deviceT?: Float32Array
   selected?: string | string[] | null
+  /** 앞으로 빼낸 장비. 이 값을 주면 장비가 켜고 끄는 버튼이 된다. */
+  pulled?: string | null
   onSelect?(d: Device): void
   onSlot?(u: number): void
 }
-export function RackElevation({ layout, rack, deviceT, selected, onSelect, onSlot }: ElevationProps) {
+export function RackElevation({ layout, rack, deviceT, selected, pulled, onSelect, onSlot }: ElevationProps) {
   const H = 13
   const W = 250
   const y = (u: number, h: number) => (RACK_U - (u + h - 1)) * H
@@ -138,7 +140,8 @@ export function RackElevation({ layout, rack, deviceT, selected, onSelect, onSlo
           <g
             key={d.id}
             transform={`translate(0 ${y(d.u, s.u)})`}
-            className={`dev ${selected === d.id || (Array.isArray(selected) && selected.includes(d.id)) ? 'sel' : ''}`}
+            className={`dev ${selected === d.id || (Array.isArray(selected) && selected.includes(d.id)) ? 'sel' : ''} ${pulled === d.id ? 'out' : ''}`}
+            aria-pressed={pulled === undefined ? undefined : pulled === d.id}
             {...press(onSelect && (() => onSelect(d)))}
             aria-label={`${d.id} ${s.name} ${uLabel(d.u, s.u)}`}
           >

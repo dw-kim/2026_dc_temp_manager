@@ -71,6 +71,11 @@ function create() {
     white: std('#e9ebec', 0.45, 0.05),
     gray: std('#9ca3a8', 0.55, 0.1),
     black: std('#191b1e', 0.6, 0.15),
+    /** 랙 상판과 열 끝 옆판 */
+    rackTop: std('#3b4148', 0.42, 0.35),
+    partition: std('#8fb8d2', 0.04, 0.1, { transparent: true, opacity: 0.3, depthWrite: false }),
+    /** 열 끝 옆판의 푸른 조명 띠 */
+    strip: new THREE.MeshBasicMaterial({ color: '#2f8dff', toneMapped: false }),
     /** 배관 식별색: 냉수 공급, 냉수 환수, 냉각수, 소화, 가스·연료 */
     supply: std('#1767c4', 0.35, 0.1),
     ret: std('#6db4e4', 0.35, 0.1),

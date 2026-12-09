@@ -42,7 +42,7 @@ export const toLocal = (hall: number, p: V3): V3 => {
 
 /** 외관 → 층 → 구역 → 홀 → 통로. 층과 구역은 고른 홀이 있는 곳이다. */
 export type Place = 'site' | 'office' | 'plant' | 'power' | 'floor' | 'area' | 'hall' | 'aisle' | 'hot'
-export type Angle = 'iso' | 'top' | 'front' | 'side'
+export type Angle = 'near' | 'iso' | 'top' | 'front' | 'side'
 export const isInside = (p: Place) => p === 'aisle' || p === 'hot'
 /** 전산홀이 아닌 층. 형상만 있고 시뮬레이션 값과는 연결되지 않는다. */
 export const SERVICE = [
@@ -71,19 +71,20 @@ function frame(place: Place, hall: number): { c: V3; dist: number } {
   return { c: toWorld(hall, [ROOM.w / 2, 0, ROOM.d / 2]), dist: 42 }
 }
 
-const DIR: Record<Angle, V3> = { iso: [0.62, 0.62, 0.8], top: [0, 1, 0.001], front: [0, 0.22, 1], side: [1, 0.22, 0] }
+const DIR: Record<Angle, V3> = { near: [0.62, 0.62, 0.8], iso: [0.62, 0.62, 0.8], top: [0, 1, 0.001], front: [0, 0.22, 1], side: [1, 0.22, 0] }
 /** 전산홀을 볼 때는 랙 열이 화면 가로로, CRAC이 좌우로 놓이는 쪽에서 본다. 2D 평면도와 같은 방향이다. */
-const DIR_IN: Record<Angle, V3> = { iso: [0.9, 0.72, 0.3], top: [0.001, 1, 0], front: [1, 0.5, 0], side: [0, 0.3, 1] }
+const DIR_IN: Record<Angle, V3> = { near: [0.9, 0.72, 0.3], iso: [0.9, 0.72, 0.3], top: [0.001, 1, 0], front: [1, 0.5, 0], side: [0, 0.3, 1] }
 
 /** 고른 랙이 화면 가운데 오는 시점. 문 경첩의 반대쪽으로 조금 비켜서 열린 문이 장비를 가리지 않게 한다. */
 export function rackPose(place: Place, hall: number, rack: number): Pose {
   const r = RACKS[rack]
   const f = place === 'hot' ? -r.row.facing : r.row.facing
   const [x, z] = [(r.x + 0.5) * DX, (r.row.z + 1) * DZ + f * DZ]
-  const at = (p: V3, fov: number): Pose => ({ p: toWorld(hall, p), t: toWorld(hall, [x, 1.08, z]), fov })
+  const at = (p: V3, y: number, fov: number): Pose => ({ p: toWorld(hall, p), t: toWorld(hall, [x, y, z]), fov })
   // 통로 안에서는 폭 1.2m를 벗어나지 않게 서고 넓은 화각으로 본다
-  if (isInside(place)) return at([x + f * 1.0, 1.4, z + f * 1.02], 78)
-  return at([x + f * 1.7, 1.95, z + f * 4.6], 36)
+  if (isInside(place)) return at([x + f * 1.0, 1.4, z + f * 1.02], 1.08, 78)
+  // 랙 위 이름표가 화면 위쪽 제목에 가리지 않게 조금 위를 본다
+  return at([x + f * 1.75, 2.1, z + f * 4.9], 1.24, 36)
 }
 
 export function poseFor(place: Place, angle: Angle, hall: number, rack: number): Pose {
@@ -97,6 +98,8 @@ export function poseFor(place: Place, angle: Angle, hall: number, rack: number):
     const x = (r.x + 0.5) * DX - dir * 1.75
     return { p: toWorld(hall, [x, 1.6, z + f * 0.3]), t: toWorld(hall, [x + dir * 4.45, 1.3, z - f * 0.45]), fov: 66 }
   }
+  // 근접: 가운데 횡단 통로 바닥과 건너편 CRAC이 함께 보이게 비스듬히 선다
+  if (place === 'hall' && angle === 'near') return { p: toWorld(hall, [7.6, 7.4, ROOM.d * 0.5 + 12.6]), t: toWorld(hall, [ROOM.w * 0.57, 0.3, ROOM.d * 0.5]), fov: 48 }
   const { c, dist } = frame(place, hall)
   const inner = place === 'floor' || place === 'area' || place === 'hall'
   const d: V3 = [...(inner ? DIR_IN : DIR)[angle]]

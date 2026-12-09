@@ -16,11 +16,13 @@ interface ChartProps {
   /** 잔물결이 크게 보이지 않도록 하는 세로축 최소 폭 */
   minSpan?: number
   label: string
+  /** 선 아래를 옅게 채운다 */
+  area?: boolean
 }
 
 const M = { l: 40, r: 14, t: 12, b: 22 }
 
-export function LineChart({ series, unit, digits = 1, height = 180, limits = [], minSpan = 4, label }: ChartProps) {
+export function LineChart({ series, unit, digits = 1, height = 180, limits = [], minSpan = 4, label, area }: ChartProps) {
   const ref = useRef<HTMLDivElement>(null)
   const [W, setW] = useState(600)
   const [hover, setHover] = useState<number | null>(null)
@@ -119,6 +121,12 @@ export function LineChart({ series, unit, digits = 1, height = 180, limits = [],
                 <text x={M.l + 5} y={Y(l.value) - 5}>{l.label} {l.value}{unit}</text>
               </g>
             ))}
+          {area && series.map((s) => s.points.length > 1 && (
+            <path
+              key={s.name} fill={s.color} opacity="0.12"
+              d={`M${X(s.points[0][0])} ${Y(lo)}${s.points.map(([t, v]) => `L${X(t).toFixed(1)} ${Y(v).toFixed(1)}`).join('')}L${X(s.points[s.points.length - 1][0])} ${Y(lo)}Z`}
+            />
+          ))}
           {series.map((s) => (
             <path
               key={s.name}

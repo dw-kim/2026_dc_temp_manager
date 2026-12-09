@@ -9,9 +9,11 @@ import { WhatIfPage } from './ui/WhatIfPage'
 import { clock, day } from './ui/format'
 import { Segmented, StatusIcon } from './ui/parts'
 
+const DashPage = lazy(() => import('./dash/DashPage'))
 const TwinPage = lazy(() => import('./twin/TwinPage'))
 
 const TABS: [Tab, string][] = [
+  ['dash', '대시보드'],
   ['site', '전체 현황'],
   ['monitor', '모니터링'],
   ['twin', '3D 트윈'],
@@ -41,7 +43,7 @@ export function App() {
           ))}
         </nav>
         <div className="top-right">
-          {t !== undefined && tab !== 'site' && (
+          {t !== undefined && tab !== 'site' && tab !== 'dash' && (
             <div className="where">
               <select aria-label="층" value={HALLS[hall].level} onChange={(e) => setHall(sameSpot(hall, +e.target.value))}>
                 {HALL_LEVELS.map((l) => <option key={l} value={l}>{l}층</option>)}
@@ -67,6 +69,7 @@ export function App() {
           <p className="empty loading" role="status">전산홀 {HALLS.length}개의 지난 6시간을 계산하고 있습니다. {loaded}개 완료</p>
         ) : (
           <Suspense fallback={<p className="empty loading">3D 화면을 불러오고 있습니다.</p>}>
+            {tab === 'dash' && <DashPage />}
             {tab === 'site' && <SitePage />}
             {tab === 'monitor' && <MonitorPage />}
             {tab === 'twin' && <TwinPage />}

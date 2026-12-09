@@ -173,6 +173,17 @@ export function createLabelAtlas() {
   return t
 }
 
+/** 위에서 내려다볼 때 읽는 랙 상판 번호. 투명 배경 */
+export function createRoofAtlas() {
+  return canvasTexture(LABELS.cols * 128, LABELS.rows * 64, (g) => {
+    g.fillStyle = '#dfe6ec'
+    g.font = '700 50px system-ui, sans-serif'
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    for (const r of RACKS) g.fillText(r.id, ((r.index % LABELS.cols) + 0.5) * 128, (r.row.index + 0.5) * 64 + 3)
+  })
+}
+
 /** 표지판·이름표. 높이에 맞춰 글자 크기를 정한다. */
 export function createTextTexture(text: string, ink = '#111', paper: string | null = '#eceef0') {
   return canvasTexture(
