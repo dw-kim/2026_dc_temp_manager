@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { CATALOG, GAP_U, RACK_LIMIT_KW, RACK_U, checkFit, freeSlots, rackKw, uLabel, type EquipType, type Layout } from '../model/equipment'
-import { AREAS, HALLS, LIMITS, RACKS, hallsIn, hallsOn } from '../model/layout'
+import { AREAS, HALLS, HALL_LEVELS, LIMITS, RACKS, ROWS } from '../model/layout'
 import { addDevices, newDevice, type FieldResult } from '../sim/analysis'
 import { analyze, changeLayout, currentHall, planPlacement, useApp, type SitePick } from '../store'
 import { EQUIP, INLET, signed, inletStatus } from './format'
@@ -77,14 +77,35 @@ function NewEquipment({ util }: { util: number }) {
   const showRack = useApp((s) => s.showRack)
   const [type, setType] = useKept<EquipType>('new/type', 'gpu')
   const [qty, setQty] = useKept('new/qty', 4)
-  const [scope, setScope] = useKept<'site' | 'floor' | 'area' | 'hall'>('new/scope', 'site')
+  // 찾을 범위. 층·구역·홀·랙마다 여러 개를 고를 수 있고, 아무것도 고르지 않으면 전부다
+  const [floors, setFloors] = useKept<number[]>('new/floors', [])
+  const [areas, setAreas] = useKept<number[]>('new/areas', [])
+  const [hallPick, setHallPick] = useKept<number[]>('new/halls', [])
+  const [racks, setRacks] = useKept<number[]>('new/racks', [])
+  /** 층·구역 조건에 맞는 홀 */
+  const pool = HALLS.filter((h) => (!floors.length || floors.includes(h.level)) && (!areas.length || areas.includes(h.area)))
+  const within = hallPick.length ? pool.filter((h) => hallPick.includes(h.index)) : pool
+  const one = within.length === 1 ? within[0].index : null
+  const oneLayout = useApp((st) => (one === null ? null : st.halls[one].snap.layout))
+  /** 층·구역을 바꾸면 그 밖의 홀은 선택에서 뺀다 */
+  const narrow = (f: number[], a: number[]) => {
+    setFloors(f)
+    setAreas(a)
+    setHallPick(hallPick.filter((i) => (!f.length || f.includes(HALLS[i].level)) && (!a.length || a.includes(HALLS[i].area))))
+  }
+  const here = () => {
+    setFloors([HALLS[current].level])
+    setAreas([])
+    setHallPick([current])
+    setRacks([])
+  }
   const [useEmpty, setUseEmpty] = useKept('new/empty', true)
   const [shown, setShown] = useKept('new/shown', 0)
   const [view, setView] = useKept<'map' | 'rank' | 'after'>('new/view', 'map')
   const applied = useApp((s) => s.added)
   const setApplied = (added: typeof applied) => useApp.setState({ added })
-  const job = useJob(async (p, t: EquipType, n: number, halls: number[], empty: boolean) => {
-    const r = { ...(await planPlacement(halls, t, n, util, empty, p)), useEmpty: empty }
+  const job = useJob(async (p, t: EquipType, n: number, halls: number[], empty: boolean, only: number[] | null) => {
+    const r = { ...(await planPlacement(halls, t, n, util, empty, p, only)), useEmpty: empty, only }
     setShown(r.picks[0]?.hall ?? halls[0])
     return r
   }, 'new/plan')
@@ -97,8 +118,9 @@ function NewEquipment({ util }: { util: number }) {
   plan?.picks.forEach((o, i) => {
     if (o.hall === shown) orders.set(o.rack, [orders.get(o.rack), i + 1].filter(Boolean).join('·'))
   })
-  const { level, area } = HALLS[current]
-  const within = { site: HALLS, floor: hallsOn(level), area: hallsIn(level, area), hall: [HALLS[current]] }[scope]
+  /** 랙을 직접 고르면 빈 랙인지와 상관없이 그 랙을 본다 */
+  const emptyToo = racks.length > 0 || useEmpty
+  const outside = (r: number) => plan?.only && !plan.only.includes(r)
   const apply = () => {
     setApplied(plan!.halls.filter((h) => h.count).flatMap(({ hall, count, plan: p }) => {
       const { layout } = useApp.getState().halls[hall].snap
@@ -135,25 +157,37 @@ function NewEquipment({ util }: { util: number }) {
               {[1, 2, 4, 8, 16].map((n) => <option key={n}>{n}</option>)}
             </select>
           </label>
-          <label>
-            찾을 범위
-            <select value={scope} onChange={(e) => setScope(e.target.value as typeof scope)}>
-              <option value="site">데이터센터 전체</option>
-              <option value="floor">{HALLS[current].level}층 전체</option>
-              <option value="area">{HALLS[current].level}층 {AREAS[HALLS[current].area]}</option>
-              <option value="hall">{HALLS[current].id}만</option>
-            </select>
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={useEmpty} onChange={(e) => setUseEmpty(e.target.checked)} />
-            빈 랙도 포함
-          </label>
+          <fieldset className="scope">
+            <legend>
+              찾을 범위 <span className="muted">{within.length}개 홀{racks.length ? `, 홀마다 랙 ${racks.length}개` : ''}</span>
+              <button className="link" onClick={here}>지금 보는 홀</button>
+            </legend>
+            <Chips label="층" value={floors} onChange={(f) => narrow(f, areas)} items={HALL_LEVELS.map((l) => [l, `${l}층`])} />
+            <Chips label="구역" value={areas} onChange={(a) => narrow(floors, a)} items={AREAS.map((a, i) => [i, a])} />
+            <Chips label="홀" value={hallPick} onChange={setHallPick} items={pool.map((h) => [h.index, h.id, `${h.level}층 ${AREAS[h.area]} ${h.id} ${h.name}`])} />
+            <Chips
+              label="랙" value={racks} onChange={setRacks} rows
+              items={RACKS.map((r) => {
+                if (!oneLayout) return [r.index, r.id]
+                const kw = rackKw(oneLayout, r.index)
+                const room = freeSlots(oneLayout, type, r.index).length > 0
+                return [r.index, r.id, `${r.id} ${kw ? `${kw.toFixed(1)}kW` : '빈 랙'}${room ? '' : `, ${s.name} 들어갈 자리 없음`}`, !room]
+              })}
+            />
+            {racks.length > 0 && within.length > 1 && <p className="muted">고른 랙 번호를 고른 홀 모두에서 찾습니다.</p>}
+            {racks.length === 0 && (
+              <label className="check">
+                <input type="checkbox" checked={useEmpty} onChange={(e) => setUseEmpty(e.target.checked)} />
+                빈 랙도 포함
+              </label>
+            )}
+          </fieldset>
           <p className="muted">
             다른 장비와 위아래로 {GAP_U}U씩 띄운 {s.u}U 공간과 랙 정격 {RACK_LIMIT_KW}kW 한도를 지키는 자리 중{!useEmpty && ' 장비가 이미 있는 랙만 골라'}, 흡기온도와 전력에 여유가 있는 랙을 추려 비교합니다.
           </p>
           <button
-            className="primary" disabled={job.busy}
-            onClick={() => { setApplied(null); void job.run(type, qty, within.map((h) => h.index), useEmpty) }}
+            className="primary" disabled={job.busy || !within.length}
+            onClick={() => { setApplied(null); void job.run(type, qty, within.map((h) => h.index), emptyToo, racks.length ? racks : null) }}
           >
             최적 위치 찾기
           </button>
@@ -202,11 +236,11 @@ function NewEquipment({ util }: { util: number }) {
               <div className="grow">
                 <FloorMap
                   values={at.plan.rackIfPlaced} scale={INLET} onSelect={(r) => showRack(shown, r)}
-                  badges={orders}
-                  describe={(r) => (Number.isFinite(at.plan.rackIfPlaced[r]) ? `${RACKS[r].id}에 배치 시 랙 흡기 ${at.plan.rackIfPlaced[r].toFixed(1)}°C` : `${RACKS[r].id}: ${plan.useEmpty ? '' : '빈 랙이거나 '}공간·전력이 부족하거나 여유가 적어 비교에서 제외`)}
+                  badges={orders} selected={plan.only?.length === 1 ? plan.only[0] : undefined}
+                  describe={(r) => (Number.isFinite(at.plan.rackIfPlaced[r]) ? `${RACKS[r].id}에 배치 시 랙 흡기 ${at.plan.rackIfPlaced[r].toFixed(1)}°C` : outside(r) ? `${RACKS[r].id}: 찾을 범위 밖` : `${RACKS[r].id}: ${plan.useEmpty ? '' : '빈 랙이거나 '}공간·전력이 부족하거나 여유가 적어 비교에서 제외`)}
                 />
               </div>
-              <p className="muted">동그라미 번호가 배치 순서이고, 숫자는 장비 한 대를 넣었을 때 그 랙의 흡기온도입니다. –로 표시한 랙은 {!plan.useEmpty && '빈 랙이거나 '}공간·전력이 부족하거나 여유가 적어 비교하지 않았습니다. 랙을 누르면 3D에서 그 위치를 보여줍니다.</p>
+              <p className="muted">동그라미 번호가 배치 순서이고, 숫자는 장비 한 대를 넣었을 때 그 랙의 흡기온도입니다. {plan.only ? `${plan.only.map((r) => RACKS[r].id).join(', ')}만 찾았으므로 나머지 랙은 –로 표시합니다.` : <>–로 표시한 랙은 {!plan.useEmpty && '빈 랙이거나 '}공간·전력이 부족하거나 여유가 적어 비교하지 않았습니다.</>} 랙을 누르면 3D에서 그 위치를 보여줍니다.</p>
             </>
           )}
           {view === 'rank' && (
@@ -466,6 +500,26 @@ function Manual({ util }: { util: number }) {
           </>
         )}
       </TabPanel>
+    </div>
+  )
+}
+
+type Item = [value: number, text: string, title?: string, dim?: boolean]
+
+/** 여러 개를 켜고 끄는 선택 칩. 아무것도 켜지 않으면 전부를 뜻한다. rows를 주면 랙을 열별로 나눠 보여준다. */
+function Chips({ label, items, value, onChange, rows }: { label: string; items: Item[]; value: number[]; onChange(v: number[]): void; rows?: boolean }) {
+  const toggle = (v: number) => onChange(value.includes(v) ? value.filter((x) => x !== v) : [...value, v].sort((a, b) => a - b))
+  const chip = ([v, text, title, dim]: Item) => (
+    <button key={v} className={`chip ${dim ? 'dim' : ''}`} aria-pressed={value.includes(v)} title={title} onClick={() => toggle(v)}>{text}</button>
+  )
+  const groups = rows ? ROWS.map((row) => items.filter(([v]) => RACKS[v].row === row)) : [items]
+  return (
+    <div className="chips" role="group" aria-label={label}>
+      <span className="chips-label">{label}</span>
+      <div className={rows ? 'chips-list scroll' : 'chips-list'}>
+        <button className="chip" aria-pressed={!value.length} onClick={() => onChange([])}>전체</button>
+        {groups.map((g, i) => (rows ? <div key={i} className="chips-row">{g.map(chip)}</div> : g.map(chip)))}
+      </div>
     </div>
   )
 }

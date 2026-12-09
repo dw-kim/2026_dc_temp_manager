@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { updateAlarms, type Alarm } from './data/alarms'
 import type { JobArgs, JobResult, Jobs } from './data/analysis.worker'
 import { FAST, runJob } from './data/analysisClient'
-import { createSimSource } from './data/simSource'
+import { DEFAULT_SPEED, createSimSource } from './data/simSource'
 import { toHistory, type Command, type HistoryPoint, type Snapshot } from './data/source'
 import type { Device, EquipType, Layout } from './model/equipment'
 import { HALLS } from './model/layout'
@@ -81,7 +81,7 @@ export const useApp = create<AppState>((set) => ({
   loaded: 0,
   hall: 0,
   rack: 0,
-  speed: 1,
+  speed: DEFAULT_SPEED,
   toRack: false,
   toCrac: -1,
   added: null,
@@ -143,11 +143,14 @@ export interface SitePlan {
   evaluated: number
 }
 
-export async function planPlacement(halls: number[], type: EquipType, qty: number, util: number, useEmpty: boolean, progress: Progress): Promise<SitePlan> {
+export async function planPlacement(halls: number[], type: EquipType, qty: number, util: number, useEmpty: boolean, progress: Progress,
+  /** 한 홀 안에서 이 랙들만 후보로 삼는다 */
+  only: number[] | null = null,
+): Promise<SitePlan> {
   const done = halls.map(() => 0)
   const plans = await Promise.all(
     halls.map((h, i) =>
-      analyze(h, 'placement', [type, qty, util, useEmpty], (d, label) => {
+      analyze(h, 'placement', [type, qty, util, useEmpty, only], (d, label) => {
         done[i] = d
         progress(done.reduce((a, b) => a + b, 0) / halls.length, halls.length > 1 ? `${halls.length}개 홀 동시 비교` : label)
       }),

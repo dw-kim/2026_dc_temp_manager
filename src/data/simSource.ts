@@ -8,6 +8,9 @@ const TICK = 0.25 // 초
 /** 홀을 나눠 맡을 워커 수. 화면을 그릴 코어 하나를 남긴다. */
 export const poolSize = (max: number) => Math.max(2, Math.min(max, (navigator.hardwareConcurrency || 4) - 1))
 
+/** 처음 재생 속도. 실제 1초에 흐르는 가상 시간(초) */
+export const DEFAULT_SPEED = 10
+
 export function createSimSource(): DataSource {
   const workers = Array.from({ length: poolSize(HALLS.length) }, () => new Worker(new URL('./sim.worker.ts', import.meta.url), { type: 'module' }))
   const post = (hall: number, m: object) => workers[hall % workers.length].postMessage({ ...m, hall })
@@ -16,7 +19,7 @@ export function createSimSource(): DataSource {
   /** 워커가 생략한 실장을 채운다 */
   const full = (hall: number, s: WireSnapshot): Snapshot => ({ ...s, layout: (layouts[hall] = s.layout ?? layouts[hall]) })
   let next = 1
-  let speed = 1 // 실제 1초에 흐르는 가상 시간(초)
+  let speed = DEFAULT_SPEED
 
   return {
     start(on) {

@@ -6,8 +6,8 @@ const jobs = {
   evaluate: (s: EngineState, _p: A.Progress, sc: A.Scenario) => A.evaluate(s, sc),
   forecast: (s: EngineState, _p: A.Progress, minutes: number) => A.forecast(s, minutes),
   cooling: (s: EngineState, p: A.Progress, limit: number) => A.optimizeCooling(s, limit, p),
-  placement: (s: EngineState, p: A.Progress, type: EquipType, qty: number, util: number, useEmpty: boolean) =>
-    A.recommendPlacement(s, type, qty, util, useEmpty, p),
+  placement: (s: EngineState, p: A.Progress, type: EquipType, qty: number, util: number, useEmpty: boolean, only: number[] | null) =>
+    A.recommendPlacement(s, type, qty, util, useEmpty, only, p),
   layout: (s: EngineState, p: A.Progress, steps: number, util: number) => A.optimizeLayout(s, steps, util, p),
 }
 export type Jobs = typeof jobs

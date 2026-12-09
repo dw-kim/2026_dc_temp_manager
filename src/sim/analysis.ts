@@ -252,7 +252,10 @@ const SCREEN = [40, 14]
 export function recommendPlacement(
   state: EngineState, type: EquipType, qty: number, planUtil: number,
   /** 장비가 하나도 없는 랙도 후보에 넣을지 */
-  useEmpty = true, progress?: Progress,
+  useEmpty = true,
+  /** 이 랙들만 후보로 삼는다. 없으면 홀의 모든 랙 */
+  only?: number[] | null,
+  progress?: Progress,
 ): PlacementPlan {
   const ev = new LayoutEvaluator(state, planUtil)
   const start = structuredClone(state.layout)
@@ -272,7 +275,7 @@ export function recommendPlacement(
     // 1차: 현재 흡기온도와 전력으로 추린 랙의 가장 낮은 빈자리, 2차: 상위 랙의 높이별 자리
     const kw = new Float64Array(NR)
     for (const d of layout.devices) kw[d.rack] += spec(d).kw
-    const fits = RACKS.filter((r) => (useEmpty || kw[r.index] > 0) && freeSlots(layout, type, r.index).length)
+    const fits = RACKS.filter((r) => (!only || only.includes(r.index)) && (useEmpty || kw[r.index] > 0) && freeSlots(layout, type, r.index).length)
       .map((r) => r.index)
       .sort((a, b) => base.rackMax[a] + 0.15 * kw[a] - base.rackMax[b] - 0.15 * kw[b])
     const screened = fits.slice(0, SCREEN[Math.min(n, 1)])
