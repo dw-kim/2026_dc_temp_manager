@@ -1,20 +1,23 @@
 /** 전산홀 하나. 모든 좌표는 홀 안쪽 기준(이중마루 윗면이 y=0)이다. */
 import { useFrame, type ThreeEvent } from '@react-three/fiber'
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { RACK_U } from '../model/equipment'
+import { CATALOG, RACK_U, type Device } from '../model/equipment'
 import { BLOCK, BLOCK_X0, COLD_AISLES, CRACS, DX, DY, DZ, HALLS_PER_AREA, LIMITS, NR, NX, NZ, RACKS, RACK_LEVELS, ROOM, ROWS, TILES } from '../model/layout'
 import { useApp } from '../store'
-import { EQUIP } from '../ui/format'
-import { addedBox, useAdded } from './added'
+import { EQUIP, inletStatus } from '../ui/format'
+import { addedBox, deviceAt, useAdded } from './added'
 import { Airflow, usePace } from './Airflow'
 import { Batch, Batched, once } from './batch'
 import { cuttable, isCut } from './cutaway'
 import { HeatVolume, Slice, type SliceMode } from './HeatVolume'
 import { materials } from './materials'
-import { CABLE_VARIANTS, FACES, LABELS, createCableAtlas, createColormap, createFaceAtlas, createFloorTexture, createLabelAtlas, createRackMap, createTextTexture, fillRackMap } from './textures'
-import { AREA_L, HALL_TURN, PLENUM_H, isInside, toWorld, type Place } from './world'
+import { reflective } from './Mirror'
+import { SelectedRack } from './Selected'
+import { CABLE_VARIANTS, FACES, LABELS, createCableAtlas, createColormap, createFaceAtlas, createFloorTexture, createLabelAtlas, createRackMap, createRoofAtlas, createTextTexture, fillRackMap } from './textures'
+import { CUT } from './walls'
+import { AREA_L, HALL_TURN, PLENUM_H, isInside, toLocal, toWorld, type Place } from './world'
 
 export type Look = 'real' | 'thermal' | 'alert'
 export interface Layers {
@@ -40,13 +43,14 @@ const assets = once(() => ({
   cables: createCableAtlas(),
   map: createColormap(),
   labels: createLabelAtlas(),
+  roofs: createRoofAtlas(),
   cracLabels: CRACS.map((c) => createTextTexture(c.id)),
 }))
 
 // ── 랙 전면·후면: 물리 재질 위에 장비 그림과 열화상을 입힌다 ──────────
 const FRAG_HEAD = /* glsl */ `
   uniform sampler2D uFaces, uCables, uRack, uMap;
-  uniform float uMode, uMin, uMax, uRear, uTime;
+  uniform float uMode, uMin, uMax, uRear, uTime, uDrawer;
   varying vec2 vFace;
   varying float vRack, vAlert;
   vec4 cellAt(float u) {
@@ -68,7 +72,7 @@ const FRAG_COLOR = /* glsl */ `
   led *= 0.35 + 0.65 * step(0.35, fract(uTime * (0.4 + beat * 1.7) + beat));
   float variant = floor(mod(vRack + 0.5, ${CABLE_VARIANTS}.0));
   vec4 cable = texture2D(uCables, vec2((variant + vFace.x) / ${CABLE_VARIANTS}.0, vFace.y));
-  base = mix(base, cable.rgb, cable.a);
+  base = mix(base, cable.rgb, cable.a * (1.0 - uDrawer));
   if (uRear > 0.5) base *= 0.6;
 
   // 장비 경계는 유지하면서 위아래로 열이 번지는 느낌을 섞는다
@@ -86,7 +90,9 @@ const FRAG_COLOR = /* glsl */ `
   float lum = dot(base, vec3(0.3, 0.59, 0.11));
   float on = 0.94 * (uMode < 0.5 ? 0.0 : (uMode < 1.5 ? 1.0 : vAlert));
   vec3 thermal = heat * (0.42 + 2.6 * lum) + heat * smoothstep(0.6, 1.0, tf) * 0.35;
-  diffuseColor.rgb = base * 1.6 * (1.0 - on);
+  // 실사에서는 장비가 검은 랙에 묻히지 않도록 푸른 기를 더해 밝힌다
+  vec3 lit = uMode < 0.5 ? base * vec3(3.0, 3.5, 4.0) : base * 1.6;
+  diffuseColor.rgb = min(lit, vec3(0.85)) * (1.0 - on);
 `
 
 interface FaceTextures {
@@ -95,19 +101,12 @@ interface FaceTextures {
   rack: THREE.Texture
   map: THREE.Texture
 }
-function RackFaces({ hall, rear, look, tex }: { hall: number; rear: boolean; look: Look; tex: FaceTextures }) {
-  const ref = useRef<THREE.InstancedMesh>(null)
-  const alert = useMemo(() => new THREE.InstancedBufferAttribute(new Float32Array(NR), 1), [])
-  const geo = useMemo(() => {
-    const g = new THREE.PlaneGeometry(DX - 0.06, RACK_H - 0.1)
-    g.setAttribute('aRack', new THREE.InstancedBufferAttribute(Float32Array.from({ length: NR }, (_, i) => i), 1))
-    g.setAttribute('aAlert', alert)
-    return g
-  }, [alert])
+/** drawer: 앞으로 빼낸 장비 하나의 앞면. 랙에 늘어진 케이블은 그리지 않는다. */
+function useFaceMaterial(tex: FaceTextures, rear: boolean, look: Look, drawer = false) {
   const { mat, uniforms } = useMemo(() => {
     const uniforms = {
       uFaces: { value: tex.faces }, uCables: { value: tex.cables }, uRack: { value: tex.rack }, uMap: { value: tex.map },
-      uMode: { value: 1 }, uMin: { value: EQUIP.min }, uMax: { value: EQUIP.max }, uRear: { value: rear ? 1 : 0 }, uTime: { value: 0 },
+      uMode: { value: 1 }, uMin: { value: EQUIP.min }, uMax: { value: EQUIP.max }, uRear: { value: rear ? 1 : 0 }, uTime: { value: 0 }, uDrawer: { value: drawer ? 1 : 0 },
     }
     const mat = cuttable(new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.1 }))
     mat.onBeforeCompile = (s) => {
@@ -118,15 +117,29 @@ function RackFaces({ hall, rear, look, tex }: { hall: number; rear: boolean; loo
       s.fragmentShader = s.fragmentShader
         .replace('#include <common>', `#include <common>\n${FRAG_HEAD}`)
         .replace('#include <color_fragment>', FRAG_COLOR)
-        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += thermal * on + base * led * (1.0 - on) * 1.5;')
+        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += thermal * on + base * led * (1.0 - on) * 1.5 + (uMode < 0.5 ? lit * 0.16 : vec3(0.0));')
     }
     mat.customProgramCacheKey = () => 'rack-face'
     return { mat, uniforms }
-  }, [tex, rear])
-  useFrame((_, dt) => {
-    uniforms.uTime.value += dt
+  }, [tex, rear, drawer])
+  useEffect(() => () => mat.dispose(), [mat])
+  useFrame(({ clock }) => {
+    uniforms.uTime.value = clock.elapsedTime
     uniforms.uMode.value = { real: 0, thermal: 1, alert: 2 }[look]
   })
+  return mat
+}
+
+function RackFaces({ hall, rear, look, tex }: { hall: number; rear: boolean; look: Look; tex: FaceTextures }) {
+  const ref = useRef<THREE.InstancedMesh>(null)
+  const alert = useMemo(() => new THREE.InstancedBufferAttribute(new Float32Array(NR), 1), [])
+  const geo = useMemo(() => {
+    const g = new THREE.PlaneGeometry(DX - 0.06, RACK_H - 0.1)
+    g.setAttribute('aRack', new THREE.InstancedBufferAttribute(Float32Array.from({ length: NR }, (_, i) => i), 1))
+    g.setAttribute('aAlert', alert)
+    return g
+  }, [alert])
+  const mat = useFaceMaterial(tex, rear, look)
   useLayoutEffect(() => {
     const m = new THREE.Object3D()
     for (const r of RACKS) {
@@ -199,9 +212,115 @@ function RackDoors({ rear, open }: { rear: boolean; open: number }) {
     </>
   )
 }
-const rackOutline = once(() => new THREE.EdgesGeometry(new THREE.BoxGeometry(DX + 0.02, RACK_H + 0.02, 2 * DZ + 0.05)))
+// ── 앞으로 빼낸 장비 ──────────────────────────────────────────
+/** 빼내는 거리와 몸체 길이(m). 몸체 뒤쪽은 랙 안에 남아 빈 구멍이 보이지 않는다. */
+const PULL = 0.26
+const BODY = 0.7
+/** 앞면 판에서 장비가 차지하는 폭. 셰이더의 fx와 같다. */
+const FACE_W = (DX - 0.06) * 0.89
 
-function RackBodies({ hall, selected, onPick }: { hall: number; selected: number; onPick(hall: number, rack: number): void }) {
+function Drawer({ device, rear, out, look, tex, alert, onClick, onGone }: {
+  device: Device
+  rear: boolean
+  out: boolean
+  look: Look
+  tex: FaceTextures
+  alert: boolean
+  onClick(): void
+  onGone(): void
+}) {
+  const ref = useRef<THREE.Group>(null)
+  const k = useRef(0)
+  const still = useMemo(() => matchMedia('(prefers-reduced-motion: reduce)').matches, [])
+  const mat = useFaceMaterial(tex, rear, look, true)
+  const { rack, type, u } = device
+  const r = RACKS[rack]
+  const dir = rear ? -r.row.facing : r.row.facing
+  const { center: [x, y], h } = addedBox(device)
+  const z0 = mid(r.row.z) + dir * (DZ - LIP + 0.006)
+  const { face, body, edges } = useMemo(() => {
+    // 랙 앞면 전체 그림에서 이 장비 부분만 잘라 쓴다
+    const face = new THREE.PlaneGeometry(FACE_W, h - 0.004)
+    const uv = face.attributes.uv
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.055 + 0.89 * uv.getX(i), (u - 1 + 0.02 + uv.getY(i) * (CATALOG[type].u - 0.04)) / RACK_U)
+    face.setAttribute('aRack', new THREE.Float32BufferAttribute(new Array(4).fill(rack), 1))
+    face.setAttribute('aAlert', new THREE.Float32BufferAttribute(new Array(4).fill(alert ? 1 : 0), 1))
+    const body = new THREE.BoxGeometry(FACE_W, h - 0.004, BODY).translate(0, 0, -BODY / 2 - 0.002)
+    return { face, body, edges: new THREE.EdgesGeometry(face) }
+  }, [h, rack, type, u, alert])
+  useEffect(() => () => [face, body, edges].forEach((g) => g.dispose()), [face, body, edges])
+  const move = () => {
+    ref.current!.position.set(x, y, z0 + dir * PULL * k.current * k.current * (3 - 2 * k.current))
+  }
+  useLayoutEffect(move)
+  useFrame((_, dt) => {
+    const to = out ? 1 : 0
+    if (k.current !== to) {
+      const step = still ? 1 : Math.min(dt, 0.1) / 0.45
+      k.current = out ? Math.min(1, k.current + step) : Math.max(0, k.current - step)
+      move()
+    }
+    if (!out && k.current === 0) onGone()
+  })
+  return (
+    <group ref={ref} rotation-y={dir === 1 ? 0 : Math.PI}>
+      <mesh geometry={face} material={mat} raycast={() => null} />
+      <mesh
+        geometry={body}
+        material={materials().gray}
+        dispose={null}
+        receiveShadow
+        onClick={(e: ThreeEvent<MouseEvent>) => {
+          if (e.delta > 4 || isCut(e.point)) return
+          e.stopPropagation()
+          onClick()
+        }}
+      />
+      {/* 양옆 슬라이드 레일 */}
+      {[-1, 1].map((e) => (
+        <mesh key={e} material={materials().steel} dispose={null} position={[e * (FACE_W / 2 + 0.006), 0, -BODY / 2 - 0.02]} raycast={() => null}>
+          <boxGeometry args={[0.01, 0.022, BODY]} />
+        </mesh>
+      ))}
+      {out && (
+        <lineSegments geometry={edges} position-z={0.003} raycast={() => null}>
+          <lineBasicMaterial color="#4fd2f0" toneMapped={false} />
+        </lineSegments>
+      )}
+    </group>
+  )
+}
+
+/** 고른 장비는 나오고, 선택이 풀린 장비는 제자리로 들어간 뒤에 사라진다 */
+function Drawers({ hall, id, rear, look, tex, onDevice }: { hall: number; id: string | null; rear: boolean; look: Look; tex: FaceTextures; onDevice(id: string): void }) {
+  const snap = useApp((s) => s.halls[hall].snap)
+  const [shown, setShown] = useState<{ id: string; rear: boolean }[]>([])
+  useEffect(() => {
+    if (id) setShown((l) => (l.some((d) => d.id === id && d.rear === rear) ? l : [...l, { id, rear }]))
+  }, [id, rear])
+  return shown.map((s) => {
+    const device = snap.layout.devices.find((d) => d.id === s.id)
+    return device && (
+      <Drawer
+        key={s.id + s.rear} device={device} rear={s.rear} out={s.id === id && s.rear === rear} look={look} tex={tex}
+        alert={snap.rackMax[device.rack] > LIMITS.recHigh}
+        onClick={() => onDevice(s.id)}
+        onGone={() => setShown((l) => l.filter((d) => d !== s))}
+      />
+    )
+  })
+}
+
+function RackBodies({ hall, selected, rear, inside, onPick, onDevice }: {
+  hall: number
+  selected: number
+  /** 고른 랙의 뒷문이 열려 있는지 */
+  rear: boolean
+  /** 통로 안에서 보는 중인지 */
+  inside: boolean
+  onPick(hall: number, rack: number): void
+  onDevice(id: string): void
+}) {
   const ref = useRef<THREE.InstancedMesh>(null)
   useLayoutEffect(() => {
     const m = new THREE.Matrix4()
@@ -209,7 +328,6 @@ function RackBodies({ hall, selected, onPick }: { hall: number; selected: number
     ref.current!.instanceMatrix.needsUpdate = true
     ref.current!.computeBoundingSphere()
   }, [])
-  const s = RACKS[selected]
   return (
     <>
       <instancedMesh
@@ -222,17 +340,59 @@ function RackBodies({ hall, selected, onPick }: { hall: number; selected: number
           // 시점을 돌리려고 끈 경우는 선택으로 보지 않는다
           if (e.delta > 4 || e.instanceId === undefined || isCut(e.point)) return
           e.stopPropagation()
+          // 문이 열린 랙은 열린 면의 장비를 고르고, 빈 자리나 옆면을 누르면 문을 닫는다
+          if (e.instanceId === selected) {
+            const { row } = RACKS[selected]
+            const [, y, z] = toLocal(hall, e.point.toArray())
+            const face = mid(row.z) + (rear ? -row.facing : row.facing) * (DZ - LIP)
+            const d = Math.abs(z - face) < 0.01 && deviceAt(useApp.getState().halls[hall].snap.layout, selected, y)
+            if (d) return onDevice(d.id)
+          }
           onPick(hall, e.instanceId)
         }}
       />
-      {s && (
-        <lineSegments geometry={rackOutline()} dispose={null} position={[(s.x + 0.5) * DX, RACK_H / 2, mid(s.row.z)]}>
-          <lineBasicMaterial color="#ffffff" toneMapped={false} />
-        </lineSegments>
-      )}
+      {selected >= 0 && <SelectedRack rack={selected} rear={rear} inside={inside} />}
     </>
   )
 }
+
+const stripGeometry = once(() => new THREE.BoxGeometry(0.014, RACK_H - 0.3, 0.008))
+const STRIP = { good: new THREE.Color('#2f8dff'), warning: new THREE.Color('#ffb020'), critical: new THREE.Color('#ff3b3b') }
+
+/** 문틀의 세로 표시등. 흡기온도가 정상이면 파랑, 권장 상한을 넘으면 노랑, 허용 상한을 넘으면 빨강 */
+function RackStrips({ hall, open }: { hall: number; open: number }) {
+  const ref = useRef<THREE.InstancedMesh>(null)
+  const rackMax = useApp((s) => s.halls[hall].snap.rackMax)
+  const mat = useMemo(() => cuttable(new THREE.MeshBasicMaterial({ toneMapped: false })), [])
+  useLayoutEffect(() => {
+    const m = new THREE.Matrix4()
+    for (const r of RACKS) {
+      const f = r.row.facing
+      m.makeTranslation((r.x + 0.5) * DX + f * (DX / 2 - 0.018), RACK_H / 2, mid(r.row.z) + f * (DZ + 0.003))
+      // 문이 열린 랙은 표시등이 허공에 남지 않게 감춘다
+      if (r.index === open) m.makeScale(0, 0, 0)
+      ref.current!.setMatrixAt(r.index, m)
+    }
+    ref.current!.instanceMatrix.needsUpdate = true
+  }, [open])
+  useLayoutEffect(() => {
+    for (const r of RACKS) ref.current!.setColorAt(r.index, STRIP[inletStatus(rackMax[r.index])])
+    ref.current!.instanceColor!.needsUpdate = true
+  }, [rackMax])
+  return <instancedMesh ref={ref} args={[stripGeometry(), mat, NR]} dispose={null} frustumCulled={false} raycast={() => null} />
+}
+
+/** 랙 상판의 번호. 홀을 보는 기본 방향에서 바로 읽힌다. */
+const roofGeometry = once(() =>
+  mergeGeometries(RACKS.map((r) => {
+    const g = new THREE.PlaneGeometry(0.4, 0.2).rotateX(-Math.PI / 2).translate((r.x + 0.5) * DX, ROOF_Y + 0.003, mid(r.row.z) + 0.02)
+    const [c, v] = [r.index % LABELS.cols, r.row.index]
+    const uv = g.attributes.uv
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (c + uv.getX(i)) / LABELS.cols, 1 - (v + 1 - uv.getY(i)) / LABELS.rows)
+    return g
+  }))!,
+)
+const roofMaterial = once(() => cuttable(new THREE.MeshStandardMaterial({ map: assets().roofs, transparent: true, roughness: 0.6, depthWrite: false })))
 
 /** 랙 위 이름표 */
 const labelGeometry = once(() => {
@@ -262,10 +422,34 @@ const labelGeometry = once(() => {
 })
 
 // ── 고정 설비 형상 ────────────────────────────────────────────
-/** 랙 위 상판과 CRAC 본체 */
+/** 랙 상판 윗면 높이 */
+const ROOF_Y = RACK_H + 0.13
+/** 랙 위 상판, 열 끝 옆판, CRAC 본체, 소화기 */
 const fixtures = once(() => {
   const b = new Batch()
-  for (const r of ROWS) for (const x of BLOCK_X0) b.box('black', (x + BLOCK / 2) * DX, RACK_H + 0.065, mid(r.z), BLOCK * DX, 0.13, 2 * DZ)
+  for (const r of RACKS) {
+    const [x, z] = [(r.x + 0.5) * DX, mid(r.row.z)]
+    b.box('black', x, RACK_H + 0.055, z, DX - 0.012, 0.11, 2 * DZ)
+    b.box('rackTop', x, ROOF_Y - 0.01, z, DX - 0.05, 0.02, 2 * DZ - 0.08)
+    // 앞뒤 케이블 인입구
+    for (const e of [-1, 1]) b.box('black', x, ROOF_Y, z + e * 0.36, 0.34, 0.012, 0.16)
+  }
+  for (const r of ROWS)
+    for (const x of BLOCK_X0)
+      for (const [ex, e] of [[x * DX, -1], [(x + BLOCK) * DX, 1]]) {
+        b.box('rackTop', ex + e * 0.004, RACK_H / 2 + 0.02, mid(r.z), 0.012, RACK_H - 0.16, 2 * DZ - 0.14)
+        b.box('strip', ex + e * 0.012, RACK_H / 2 + 0.02, mid(r.z) + r.facing * 0.4, 0.01, RACK_H - 0.6, 0.022)
+      }
+  // 양쪽 벽의 소화기. CRAC 사이마다 두 개씩
+  for (const x of [0.32, ROOM.w - 0.32])
+    for (let i = 1; i < CRACS.length / 2; i++)
+      for (const e of [-0.14, 0.14]) {
+        const z = (mid(CRACS[i - 1].z) + mid(CRACS[i].z)) / 2 + e
+        b.cyl('fire', [x, 0.03, z], [x, 0.46, z], 0.085, 16)
+        b.cyl('fire', [x, 0.46, z], [x, 0.54, z], 0.085, 16, 0.03)
+        b.cyl('black', [x, 0.54, z], [x, 0.6, z], 0.025, 8)
+        b.box('black', x, 0.61, z, 0.16, 0.02, 0.03)
+      }
   for (const c of CRACS) {
     const dir = c.x === 0 ? 1 : -1
     const [x, z] = [(c.x + 1) * DX, mid(c.z)]
@@ -281,6 +465,9 @@ const fixtures = once(() => {
       b.box('louver', fx, 0.45, z + e * 0.28, 0.01, 0.5, 0.46)
     }
     b.box('black', fx, 1.45, z - 0.28, 0.014, 0.17, 0.28)
+    // 위쪽 그릴
+    b.box('black', fx, 1.8, z, 0.012, 0.3, d - 0.14)
+    for (let i = 0; i < 6; i++) b.box('gray', fx + dir * 0.008, 1.68 + i * 0.048, z, 0.016, 0.012, d - 0.16)
     // 상부 흡입구 테두리
     for (const e of [-1, 1]) {
       b.box('darkSteel', x, RACK_H + 0.02, z + e * (d / 2 - 0.03), w, 0.12, 0.06)
@@ -288,6 +475,18 @@ const fixtures = once(() => {
     }
     b.box('darkSteel', x, RACK_H + 0.02, z, w, 0.1, 0.05)
     b.box('black', x, RACK_H - 0.035, z, w - 0.1, 0.01, d - 0.1)
+  }
+  return b.build()
+})
+
+/** 양쪽 긴 벽의 유리 칸막이. 낮게 자른 벽 위에 얹는다. */
+const partitions = once(() => {
+  const b = new Batch()
+  const y0 = CUT - 0.31
+  for (const x of [-0.075, ROOM.w + 0.075]) {
+    b.span('partition', x - 0.01, y0, 0, x + 0.01, ROOM.h, ROOM.d)
+    for (const y of [y0 + 0.03, 2.3, ROOM.h]) b.box('steel', x, y, ROOM.d / 2, 0.06, 0.05, ROOM.d)
+    for (let z = 0; z < NZ; z += 4) b.box('steel', x, (y0 + ROOM.h) / 2, z * DZ, 0.06, ROOM.h - y0, 0.045)
   }
   return b.build()
 })
@@ -387,11 +586,11 @@ function Floor({ clear }: { clear: boolean }) {
     <>
       <mesh rotation-x={-Math.PI / 2} position={[ROOM.w / 2, 0, ROOM.d / 2]} receiveShadow raycast={() => null}>
         <planeGeometry args={[ROOM.w, ROOM.d]} />
-        <meshStandardMaterial key={String(clear)} map={floor} roughness={0.32} metalness={0.02} transparent={clear} opacity={clear ? 0.3 : 1} depthWrite={!clear} />
+        <meshStandardMaterial key={String(clear)} onBeforeCompile={reflective} map={floor} roughness={0.32} metalness={0.02} transparent={clear} opacity={clear ? 0.3 : 1} depthWrite={!clear} />
       </mesh>
       <instancedMesh ref={tiles} args={[undefined, undefined, TILES.length]} frustumCulled={false} receiveShadow raycast={() => null}>
         <planeGeometry args={[DX - 0.01, DZ - 0.01]} />
-        <meshStandardMaterial key={String(clear)} map={perf} roughness={0.4} metalness={0.4} transparent={clear} opacity={clear ? 0.45 : 1} depthWrite={!clear} />
+        <meshStandardMaterial key={String(clear)} onBeforeCompile={reflective} map={perf} roughness={0.4} metalness={0.4} transparent={clear} opacity={clear ? 0.45 : 1} depthWrite={!clear} />
       </instancedMesh>
       {clear && <Batched built={plenumParts()} cast={false} />}
     </>
@@ -469,7 +668,7 @@ function Cracs({ hall, selected, onPick }: { hall: number; selected: number[]; o
                 </lineSegments>
               )}
             </mesh>
-            <mesh position={[0, 1.76, 0]} rotation-y={(dir * Math.PI) / 2} raycast={() => null}>
+            <mesh position={[0, 1.25, 0]} rotation-y={(dir * Math.PI) / 2} raycast={() => null}>
               <planeGeometry args={[0.6, 0.15]} />
               <meshBasicMaterial map={assets().cracLabels[i]} />
             </mesh>
@@ -502,8 +701,8 @@ const containment = once(() => {
 })
 
 /** 새로 넣은 장비의 테두리. 막 넣은 장비는 차가워서 열화상 색만으로는 빈 자리와 구분되지 않는다. */
-function Added({ hall }: { hall: number }) {
-  return useAdded(hall).map((d) => {
+function Added({ hall, except }: { hall: number; except: string | null }) {
+  return useAdded(hall).filter((d) => d.id !== except).map((d) => {
     const { center: [x, y, z], w, h } = addedBox(d)
     const T = 0.018
     return [[0, h / 2, w, T], [0, -h / 2, w, T], [w / 2, 0, T, h + T], [-w / 2, 0, T, h + T]].map(([dx, dy, sx, sy], i) => (
@@ -515,15 +714,18 @@ function Added({ hall }: { hall: number }) {
   })
 }
 
-export function Hall({ hall, place, focus, layers, cracs, onPick, onCrac }: {
+export function Hall({ hall, place, focus, device, layers, cracs, onPick, onDevice, onCrac }: {
   hall: number
   place: Place
   /** 고른 랙을 가운데 두고 보는 중. 그 랙의 문을 연다. */
   focus: boolean
+  /** 문을 연 랙에서 앞으로 빼낼 장비 */
+  device: string | null
   layers: Layers
   /** 고른 CRAC들 */
   cracs: number[]
   onPick(hall: number, rack: number): void
+  onDevice(id: string): void
   onCrac(hall: number, crac: number): void
 }) {
   const inside = isInside(place)
@@ -531,6 +733,7 @@ export function Hall({ hall, place, focus, layers, cracs, onPick, onCrac }: {
   const tex = useMemo(() => ({ ...assets(), rack: createRackMap() }), [])
   const labelMaterial = useMemo(() => cuttable(new THREE.MeshBasicMaterial({ map: tex.labels })), [tex])
   const open = useApp((s) => (focus && s.hall === hall ? s.rack : -1))
+  const pulled = device && snap.layout.devices.some((d) => d.id === device && d.rack === open) ? device : null
   useEffect(() => {
     fillRackMap(tex.rack, snap.layout, snap.deviceT, (r, u) => snap.inletT[r * RACK_LEVELS + Math.floor((u * RACK_LEVELS) / RACK_U)])
   }, [snap, tex])
@@ -538,7 +741,8 @@ export function Hall({ hall, place, focus, layers, cracs, onPick, onCrac }: {
     <group position={toWorld(hall, [0, 0, 0])} rotation-y={HALL_TURN}>
       <Floor clear={layers.underfloor} />
       {inside && hall % HALLS_PER_AREA === 0 && <Shell />}
-      <RackBodies hall={hall} selected={open} onPick={onPick} />
+      <RackBodies hall={hall} selected={open} rear={place === 'hot'} inside={inside} onPick={onPick} onDevice={onDevice} />
+      <Drawers hall={hall} id={pulled} rear={place === 'hot'} look={layers.look} tex={tex} onDevice={onDevice} />
       <RackDoors rear={false} open={place === 'hot' ? -1 : open} />
       <RackDoors rear open={place === 'hot' ? open : -1} />
       <RackFaces hall={hall} rear={false} look={layers.look} tex={tex} />
@@ -546,12 +750,16 @@ export function Hall({ hall, place, focus, layers, cracs, onPick, onCrac }: {
       <mesh geometry={labelGeometry()} dispose={null} raycast={() => null}>
         <primitive object={labelMaterial} attach="material" />
       </mesh>
-      <Added hall={hall} />
+      <mesh geometry={roofGeometry()} material={roofMaterial()} dispose={null} raycast={() => null} />
+      {layers.look === 'real' && <RackStrips hall={hall} open={place === 'hot' ? -1 : open} />}
+      {layers.look === 'real' && place === 'hall' && !focus && <Batched built={partitions()} cast={false} />}
+      <Added hall={hall} except={pulled} />
       <Batched built={fixtures()} />
       {layers.overhead && <Batched built={overhead()} />}
       {inside && <Batched built={ceiling()} cast={false} />}
       <Cracs hall={hall} selected={cracs} onPick={onCrac} />
-      {snap.controls.containment && <Batched built={containment()} cast={false} />}
+      {/* 랙을 정면에서 볼 때는 밀폐문 기둥이 열 끝의 랙을 가린다 */}
+      {snap.controls.containment && !(focus && place === 'hall') && <Batched built={containment()} cast={false} />}
       {/* 랙을 정면에서 볼 때는 공기의 열이 장비를 뿌옇게 가린다 */}
       {layers.heat && !(focus && place === 'hall') && <HeatVolume hall={hall} inside={inside} map={tex.map} />}
       {layers.slice !== 'none' && <Slice hall={hall} mode={layers.slice} pos={layers.slicePos} map={tex.map} />}

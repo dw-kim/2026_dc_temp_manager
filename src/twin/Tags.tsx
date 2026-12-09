@@ -1,7 +1,7 @@
 /** 3D 공간의 지점을 지시선으로 가리키는 카드 */
 import { Html } from '@react-three/drei'
 import { createContext, useContext, type ReactNode, type RefObject } from 'react'
-import { AREAS, CRACS, DX, DY, DZ, HALLS, HALL_LEVELS, RACK_LEVELS, ROOM, hallsIn, hallsOn } from '../model/layout'
+import { AREAS, CRACS, DX, DY, DZ, HALLS, HALL_LEVELS, RACKS, RACK_LEVELS, ROOM, hallsIn, hallsOn } from '../model/layout'
 import { useApp } from '../store'
 import { CATALOG } from '../model/equipment'
 import { addedBox, useAdded } from './added'
@@ -101,11 +101,25 @@ export function AddedTags({ hall, focus }: { hall: number; focus: boolean }) {
   })
 }
 
-export function CracTags({ hall, selected, onPick }: { hall: number; selected: number[]; onPick(crac: number): void }) {
+/** brief: 고른 것과 멈춘 것만 가리킨다 */
+/** 고른 랙의 이름표. 통로 안에서는 랙 위가 화면 밖이라 쓰지 않는다. */
+export function RackTag({ hall }: { hall: number }) {
+  const rack = useApp((s) => s.rack)
+  const max = useApp((s) => s.halls[hall].snap.rackMax[rack])
+  const r = RACKS[rack]
+  return (
+    <Tag small lift={14} at={toWorld(hall, [(r.x + 0.5) * DX, RACK_LEVELS * DY + 0.15, (r.row.z + 1) * DZ + r.row.facing * DZ])}>
+      <div className="rack-on"><b>{r.id} 선택됨</b><span><StatusIcon s={inletStatus(max)} /> 최고 흡기 {max.toFixed(1)}°C</span></div>
+    </Tag>
+  )
+}
+
+export function CracTags({ hall, selected, brief, onPick }: { hall: number; selected: number[]; brief: boolean; onPick(crac: number): void }) {
   const snap = useApp((s) => s.halls[hall].snap)
   return CRACS.map((c, i) => {
     const k = snap.controls.cracs[i]
     const { supply, ret, fan } = snap.cracs[i]
+    if (brief && k.on && !selected.includes(i)) return null
     return (
       <Tag key={c.id} small lift={18} at={toWorld(hall, [(c.x + 1) * DX, RACK_LEVELS * DY + 0.1, (c.z + 1) * DZ])}>
         <button className={selected.includes(i) ? 'crac on' : 'crac'} aria-pressed={selected.includes(i)} onClick={() => onPick(i)}>

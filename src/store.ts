@@ -2,14 +2,14 @@ import { create } from 'zustand'
 import { updateAlarms, type Alarm } from './data/alarms'
 import type { JobArgs, JobResult, Jobs } from './data/analysis.worker'
 import { FAST, runJob } from './data/analysisClient'
-import { createSimSource } from './data/simSource'
+import { DEFAULT_SPEED, createSimSource } from './data/simSource'
 import { toHistory, type Command, type HistoryPoint, type Snapshot } from './data/source'
 import type { Device, EquipType, Layout } from './model/equipment'
 import { HALLS } from './model/layout'
 import { addDevices, type FieldResult, type Forecast, type PlacementOption, type PlacementPlan, type Progress } from './sim/analysis'
 import type { Controls } from './sim/engine'
 
-export type Tab = 'site' | 'monitor' | 'twin' | 'guide' | 'predict' | 'whatif'
+export type Tab = 'dash' | 'site' | 'monitor' | 'twin' | 'guide' | 'predict' | 'whatif'
 const HISTORY_MAX = 1440
 const FORECAST_EVERY = 300 // 가상 초
 export const SCORE_AT = 15 // 예측 정확도를 채점하는 시점(분)
@@ -37,6 +37,8 @@ interface AppState {
   speed: number
   /** 3D 트윈을 열자마자 고른 랙 앞으로 갈지 */
   toRack: boolean
+  /** 모니터링을 열자마자 고를 항온항습기. 없으면 -1 */
+  toCrac: number
   /** 실장 가이드에서 반영해 추가한 장비. 반영 전이면 null이고, 3D에서 강조한다. */
   added: (Device & { hall: number })[] | null
   setTab(t: Tab): void
@@ -45,6 +47,8 @@ interface AppState {
   selectRack(r: number): void
   /** 3D 트윈에서 이 랙을 보여준다 */
   showRack(hall: number, rack: number): void
+  /** 모니터링에서 이 항온항습기를 보여준다 */
+  showCrac(hall: number, crac: number): void
   setSpeed(v: number): void
   /** 알람 확인. id가 없으면 해당 홀 전체 */
   ack(hall: number, id?: number): void
@@ -77,13 +81,15 @@ export const useApp = create<AppState>((set) => ({
   loaded: 0,
   hall: 0,
   rack: 0,
-  speed: 1,
+  speed: DEFAULT_SPEED,
   toRack: false,
+  toCrac: -1,
   added: null,
   setTab: (tab) => set({ tab }),
   setHall: (hall, rack) => set((s) => ({ hall, rack: rack ?? hottestRack(s.halls[hall].snap) })),
   selectRack: (rack) => set({ rack }),
   showRack: (hall, rack) => set({ hall, rack, tab: 'twin', toRack: true }),
+  showCrac: (hall, crac) => set((s) => ({ hall, rack: hottestRack(s.halls[hall].snap), tab: 'monitor', toCrac: crac })),
   setSpeed: (speed) => {
     source.setSpeed(speed)
     set({ speed })
@@ -137,11 +143,14 @@ export interface SitePlan {
   evaluated: number
 }
 
-export async function planPlacement(halls: number[], type: EquipType, qty: number, util: number, useEmpty: boolean, progress: Progress): Promise<SitePlan> {
+export async function planPlacement(halls: number[], type: EquipType, qty: number, util: number, useEmpty: boolean, progress: Progress,
+  /** 한 홀 안에서 이 랙들만 후보로 삼는다 */
+  only: number[] | null = null,
+): Promise<SitePlan> {
   const done = halls.map(() => 0)
   const plans = await Promise.all(
     halls.map((h, i) =>
-      analyze(h, 'placement', [type, qty, util, useEmpty], (d, label) => {
+      analyze(h, 'placement', [type, qty, util, useEmpty, only], (d, label) => {
         done[i] = d
         progress(done.reduce((a, b) => a + b, 0) / halls.length, halls.length > 1 ? `${halls.length}개 홀 동시 비교` : label)
       }),

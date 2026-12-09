@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { relativeHumidity } from '../sim/engine'
 import { AREAS, CRACS, HALLS, HALL_LEVELS, LIMITS, RACKS, RACKS_PER_ROW, RACK_LEVELS, ROWS, hallsIn, sameSpot, sameSpotIn } from '../model/layout'
 import { rackKw } from '../model/equipment'
@@ -24,8 +24,10 @@ export function MonitorPage() {
   const rack = useApp((s) => s.rack)
   const hall = useApp((s) => s.hall)
   const live = useHall((h) => h.alarms).filter((a) => a.cleared === undefined).length
-  const [side, setSide] = useState<Side>('rack')
-  const [picked, setPicked] = useState({ hall, crac: -1 })
+  const [toCrac] = useState(() => useApp.getState().toCrac)
+  useEffect(() => useApp.setState({ toCrac: -1 }), [])
+  const [side, setSide] = useState<Side>(toCrac < 0 ? 'rack' : 'crac')
+  const [picked, setPicked] = useState({ hall, crac: toCrac })
   const [view, setView] = useState<'map' | 'table'>('map')
 
   const hottest = hottestRack(snap)

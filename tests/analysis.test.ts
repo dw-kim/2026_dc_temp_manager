@@ -63,6 +63,15 @@ describe('분석', () => {
     p.rackIfPlaced.forEach((v, r) => Number.isFinite(v) && expect(used.has(r)).toBe(true))
   })
 
+  it('랙을 지정하면 그 랙에만 추천한다', () => {
+    const rack = RACKS.findIndex((r) => freeSlots(e.s.layout, 'gpu', r.index).length >= 2)
+    const p = recommendPlacement(e.s, 'gpu', 2, 0.8, true, [rack])
+    expect(p.picks.length).toBeGreaterThan(0)
+    for (const o of [...p.picks, ...p.ranking]) expect(o.rack).toBe(rack)
+    expect(p.worst).toBeNull()
+    p.rackIfPlaced.forEach((v, r) => Number.isFinite(v) && expect(r).toBe(rack))
+  })
+
   it('GPU를 상단에서 하단으로 내리면 그 장비의 온도가 내려간다', () => {
     const i = e.s.layout.devices.findIndex((d) => d.type === 'gpu' && d.u === 33)
     const devices = e.s.layout.devices.map((d, k) => (k === i ? { ...d, u: 12 } : d))

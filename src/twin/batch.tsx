@@ -85,6 +85,7 @@ export class Batch {
   }
 }
 
+const NO_SHADOW: MatName[] = ['led', 'strip', 'partition']
 export type Built = ReturnType<Batch['build']>
 
 /** 한 번만 만들어 여러 홀이 나눠 쓰는 형상 */
@@ -96,6 +97,6 @@ export function once<T>(make: () => T) {
 export function Batched({ built, cast = true }: { built: Built; cast?: boolean }) {
   const mats = useMemo(materials, [])
   return built.map(({ mat, geo }) => (
-    <mesh key={mat} geometry={geo} material={mats[mat]} castShadow={cast && mat !== 'led'} receiveShadow raycast={() => null} dispose={null} />
+    <mesh key={mat} geometry={geo} material={mats[mat]} castShadow={cast && !NO_SHADOW.includes(mat)} receiveShadow raycast={() => null} dispose={null} />
   ))
 }
