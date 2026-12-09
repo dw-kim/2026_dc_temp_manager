@@ -22,6 +22,33 @@ const cdf = plenum.map((row) => {
   return row.map((w) => (s += w))
 })
 
+/** 격자 칸 중심 사이를 이은 풍속을 v에 담는다 */
+export function sampleVelocity(velocity: ArrayLike<number>, x: number, y: number, z: number, v: number[]) {
+  const gx = clamp(x / DX - 0.5, 0, NX - 1.001)
+  const gy = clamp(y / DY - 0.5, 0, NY - 1.001)
+  const gz = clamp(z / DZ - 0.5, 0, NZ - 1.001)
+  const ix = gx | 0
+  const iy = gy | 0
+  const iz = gz | 0
+  v[0] = v[1] = v[2] = 0
+  for (let k = 0; k < 8; k++) {
+    const a = k & 1
+    const b = (k >> 1) & 1
+    const c = k >> 2
+    const w = (a ? gx - ix : 1 - gx + ix) * (b ? gy - iy : 1 - gy + iy) * (c ? gz - iz : 1 - gz + iz)
+    const i = idx(ix + a, iy + b, iz + c) * 3
+    v[0] += w * velocity[i]
+    v[1] += w * velocity[i + 1]
+    v[2] += w * velocity[i + 2]
+  }
+}
+
+/** 이 위치가 항온항습기 흡입구 위인지. 맞으면 그 번호, 아니면 -1 */
+export function cracAt(x: number, z: number) {
+  if (x > 2 * DX && x < ROOM.w - 2 * DX) return -1
+  return CRACS.findIndex((c) => x >= c.x * DX && x < (c.x + 2) * DX && z >= c.z * DZ && z < (c.z + 2) * DZ)
+}
+
 export class Particles {
   readonly data: Float32Array<ArrayBuffer>
   private age: Float32Array
@@ -86,27 +113,8 @@ export class Particles {
     this.data.set([x, 0, z, supply], p * STRIDE * 4)
   }
 
-  /** 격자 칸 중심 사이를 이은 풍속 */
   private sample(x: number, y: number, z: number) {
-    const { velocity } = this.snap
-    const gx = clamp(x / DX - 0.5, 0, NX - 1.001)
-    const gy = clamp(y / DY - 0.5, 0, NY - 1.001)
-    const gz = clamp(z / DZ - 0.5, 0, NZ - 1.001)
-    const ix = gx | 0
-    const iy = gy | 0
-    const iz = gz | 0
-    const v = this.v
-    v[0] = v[1] = v[2] = 0
-    for (let k = 0; k < 8; k++) {
-      const a = k & 1
-      const b = (k >> 1) & 1
-      const c = k >> 2
-      const w = (a ? gx - ix : 1 - gx + ix) * (b ? gy - iy : 1 - gy + iy) * (c ? gz - iz : 1 - gz + iz)
-      const i = idx(ix + a, iy + b, iz + c) * 3
-      v[0] += w * velocity[i]
-      v[1] += w * velocity[i + 1]
-      v[2] += w * velocity[i + 2]
-    }
+    sampleVelocity(this.snap.velocity, x, y, z, this.v)
   }
 
   step(dt: number) {
@@ -161,7 +169,6 @@ export class Particles {
   }
 
   private cracAt(x: number, z: number) {
-    if (x > 2 * DX && x < ROOM.w - 2 * DX) return -1
-    return CRACS.findIndex((c) => x >= c.x * DX && x < (c.x + 2) * DX && z >= c.z * DZ && z < (c.z + 2) * DZ)
+    return cracAt(x, z)
   }
 }

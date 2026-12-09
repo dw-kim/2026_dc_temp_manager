@@ -1,6 +1,4 @@
-import { Canvas } from '@react-three/fiber'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import * as THREE from 'three'
 import { CATALOG, rackKw, uLabel } from '../model/equipment'
 import { AREAS, CRACS, HALLS, HALL_LEVELS, LIMITS, NX, NY, RACKS, hallsIn, hallsOn, sameSpot, sameSpotIn } from '../model/layout'
 import { useSensors } from '../sensors'
@@ -12,6 +10,7 @@ import { overCount, siteTotals } from '../ui/SitePage'
 import { usePace } from './Airflow'
 import { Building } from './Building'
 import { Campus } from './Campus'
+import { Viewport } from './engine'
 import { useAdded } from './added'
 import { Hall, type Layers } from './Hall'
 import { AlarmBoard, Search } from './Board'
@@ -43,7 +42,7 @@ export default function TwinPage() {
   /** 문을 연 랙에서 앞으로 빼낸 장비 */
   const [device, setDevice] = useState<string | null>(null)
   const [pos, setPos] = useState({ horizontal: 4, vertical: 13 })
-  const [layers, setLayers] = useState<Omit<Layers, 'slicePos'>>({ ...(toRack ? THERMAL : REAL), overhead: false, slice: 'none' })
+  const [layers, setLayers] = useState<Omit<Layers, 'slicePos'>>({ ...(toRack ? THERMAL : REAL), overhead: false, slice: 'none', flow: 'lines' })
   const [cracs, setCracs] = useState<{ hall: number; list: number[] }>({ hall: 0, list: [] })
   const [side, setSide] = useState<Side>('left')
   const [panel, setPanel] = useState<Panel>(toRack ? 'rack' : 'halls')
@@ -155,14 +154,7 @@ export default function TwinPage() {
     <div className="twin">
       <div className="view">
         <div ref={tagLayer} className="tag-layer" />
-        <Canvas
-          shadows="percentage"
-          dpr={[1, 1.5]}
-          camera={{ position: [165, 169, 220], fov: 36, near: 1, far: 1200 }}
-          gl={{ antialias: false, powerPreference: 'high-performance', toneMapping: THREE.NeutralToneMapping, toneMappingExposure: 1.05 }}
-          fallback={<p className="empty">이 브라우저에서는 WebGL을 쓸 수 없어 3D 화면을 표시하지 못합니다.</p>}
-        >
-          <color attach="background" args={[hazy ? HAZE : '#d3dbe2']} />
+        <Viewport background={hazy ? HAZE : '#d3dbe2'} fallback={<p className="empty">이 브라우저에서는 WebGL을 쓸 수 없어 3D 화면을 표시하지 못합니다.</p>}>
           {hazy && <Haze color={HAZE} />}
           {inHall && !shown.underfloor && <FloorMirror />}
           <Lights place={place} />
@@ -188,7 +180,7 @@ export default function TwinPage() {
           </TagLayer>
           <CameraRig ref={cam} place={place} angle={angle} nonce={nonce} focus={focus} />
           <Effects place={place} />
-        </Canvas>
+        </Viewport>
 
         <Title place={place} />
         {!service && <Search onGo={find} />}
@@ -220,6 +212,15 @@ export default function TwinPage() {
               <details className="layers">
                 <summary>표시 항목</summary>
                 <Check label="기류 방향" on={layers.airflow} set={(airflow) => set({ airflow })} />
+                {layers.airflow && (
+                  <label>
+                    기류 표시
+                    <select value={layers.flow} onChange={(e) => set({ flow: e.target.value as Layers['flow'] })}>
+                      <option value="lines">바람길(유선)</option>
+                      <option value="arrows">화살표</option>
+                    </select>
+                  </label>
+                )}
                 <Check label="열 분포" on={layers.heat} set={(heat) => set({ heat })} />
                 {!inside && (
                   <>
@@ -284,7 +285,7 @@ export default function TwinPage() {
         {halls.length > 0 && (!real || layers.heat || layers.airflow || layers.slice !== 'none') && (
           <div className="keybox">
             <Legend scale={EQUIP} label="장비·공기 온도" />
-            {layers.airflow && <ArrowNote />}
+            {layers.airflow && <ArrowNote lines={layers.flow === 'lines'} />}
           </div>
         )}
         {place === 'plant' && (
@@ -381,8 +382,9 @@ function Title({ place }: { place: Place }) {
   )
 }
 
-function ArrowNote() {
+function ArrowNote({ lines }: { lines: boolean }) {
   const pace = usePace()
+  if (lines) return <p>{pace === 0 ? '시간이 정지되어 점선도 멈췄습니다' : '점선이 흐르는 쪽이 바람 방향입니다'}</p>
   return <p>{pace === 0 ? '시간이 정지되어 화살표도 멈췄습니다' : pace === 1 ? '화살표는 계산된 풍속 그대로입니다' : `화살표는 계산된 풍속의 ${pace}배속입니다`}</p>
 }
 

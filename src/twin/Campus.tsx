@@ -1,13 +1,12 @@
 /** 부지: 잘라낸 지면, 도로와 주차장, 154kV 변전소와 배전 설비, 조경 */
-import { useLayoutEffect, useMemo, useRef } from 'react'
-import * as THREE from 'three'
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { Color3, Matrix, Quaternion, Vector3, type Mesh, type Scene } from './babylon'
 import { hash } from '../model/equipment'
-import { Batch, Batched, once } from './batch'
-import { materials } from './materials'
+import { Batch, Batched, castShadow, once } from './batch'
+import { useNodes } from './engine'
+import { cylinder, Geo, icosphere, roundedBox } from './geo'
+import { materials, std } from './materials'
 import { drawSubstation } from './substation'
-import { noiseTexture } from './textures'
+import { noiseTexture, perScene } from './textures'
 import { BUILDING, ZONE } from './world'
 
 const FRONT = [ZONE.x0, ZONE.x1]
@@ -171,97 +170,104 @@ const TREES = (() => {
 const foliage = once(() => {
   const parts = Array.from({ length: 7 }, (_, i) => {
     const r = 0.95 + hash(i + 5) * 0.55
-    const g = new THREE.IcosahedronGeometry(r, 2)
-    const p = g.attributes.position
-    const n = g.attributes.normal
-    const v = new THREE.Vector3()
-    for (let k = 0; k < p.count; k++) {
-      v.fromBufferAttribute(p, k)
+    const g = icosphere(r, 3)
+    for (let k = 0; k < g.count; k++) {
+      const [x, y, z] = [g.pos[k * 3], g.pos[k * 3 + 1], g.pos[k * 3 + 2]]
       // 같은 위치의 꼭짓점이 갈라지지 않도록 좌표로 흔든다
-      const q = 1 + 0.13 * Math.sin(v.x * 7.3 + i) * Math.sin(v.y * 8.1) + 0.09 * Math.sin(v.z * 13.7 + v.x * 11)
-      n.setXYZ(k, v.x / r, v.y / r, v.z / r)
-      p.setXYZ(k, v.x * q, v.y * q * 0.9, v.z * q)
+      const q = 1 + 0.13 * Math.sin(x * 7.3 + i) * Math.sin(y * 8.1) + 0.09 * Math.sin(z * 13.7 + x * 11)
+      g.nrm.splice(k * 3, 3, x / r, y / r, z / r)
+      g.pos.splice(k * 3, 3, x * q, y * q * 0.9, z * q)
     }
     const a = (i * Math.PI * 2) / 6
     return g.translate(i === 6 ? 0 : Math.cos(a) * 0.95, i === 6 ? 4.9 : 3.1 + (i % 3) * 0.6, i === 6 ? 0 : Math.sin(a) * 0.95)
   })
-  return mergeGeometries(parts)!
+  return Geo.merge(parts)
 })
-const trunk = once(() => new THREE.CylinderGeometry(0.1, 0.19, 3, 8).translate(0, 1.5, 0))
+const trunk = once(() => cylinder(0.1, 0.19, 3, 8).translate(0, 1.5, 0))
+
+/** 형상 하나를 여러 자리에 놓는다. colors를 주면 인스턴스마다 색을 곱한다. */
+function scatter(scene: Scene, geo: Geo, mats: Matrix[], colors?: number[]) {
+  const m = geo.mesh('scatter', scene)
+  const buf = new Float32Array(mats.length * 16)
+  mats.forEach((x, i) => x.copyToArray(buf, i * 16))
+  m.thinInstanceSetBuffer('matrix', buf, 16, true)
+  if (colors) m.thinInstanceSetBuffer('color', new Float32Array(colors), 4, true)
+  m.isPickable = false
+  m.receiveShadows = true
+  castShadow(m)
+  m.freezeWorldMatrix()
+  return m
+}
+
+const treeMats = perScene((scene) => {
+  const leaf = noiseTexture(scene, '#e2e2e2', 0.6)
+  leaf.uScale = 3
+  leaf.vScale = 2
+  return { leaf: std(scene, 'leaf', '#ffffff', 0.95, 0, { map: leaf }), trunk: std(scene, 'trunk', '#5d4a38', 1) }
+})
 
 function Trees() {
-  const leaves = useRef<THREE.InstancedMesh>(null)
-  const trunks = useRef<THREE.InstancedMesh>(null)
-  const leaf = useMemo(() => {
-    const t = noiseTexture('#e2e2e2', 0.6)
-    t.repeat.set(3, 2)
-    return t
-  }, [])
-  useLayoutEffect(() => {
-    const o = new THREE.Object3D()
-    const c = new THREE.Color()
-    TREES.forEach((t, i) => {
-      o.position.set(t.x, 0, t.z)
-      o.rotation.y = t.k * 6.3
-      o.scale.set(t.s, t.s * (0.9 + t.k * 0.35), t.s)
-      o.updateMatrix()
-      leaves.current!.setMatrixAt(i, o.matrix)
-      trunks.current!.setMatrixAt(i, o.matrix)
-      leaves.current!.setColorAt(i, c.setHSL(0.24 + t.k * 0.07, 0.34 + 0.12 * t.k, 0.25 + 0.1 * hash(i + 31)))
+  useNodes((scene) => {
+    const k = treeMats(scene)
+    const mats = TREES.map((t) => Matrix.Compose(new Vector3(t.s, t.s * (0.9 + t.k * 0.35), t.s), Quaternion.RotationYawPitchRoll(t.k * 6.3, 0, 0), new Vector3(t.x, 0, t.z)))
+    const colors = TREES.flatMap((t, i) => {
+      const c = new Color3()
+      hsl(0.24 + t.k * 0.07, 0.34 + 0.12 * t.k, 0.25 + 0.1 * hash(i + 31), c)
+      return [c.r, c.g, c.b, 1]
     })
-    for (const m of [leaves, trunks]) m.current!.instanceMatrix.needsUpdate = true
-    leaves.current!.instanceColor!.needsUpdate = true
+    const leaves = scatter(scene, foliage(), mats, colors)
+    leaves.material = k.leaf
+    const trunks = scatter(scene, trunk(), mats)
+    trunks.material = k.trunk
+    return [leaves, trunks]
   }, [])
-  return (
-    <>
-      <instancedMesh ref={leaves} args={[foliage(), undefined, TREES.length]} frustumCulled={false} dispose={null} castShadow receiveShadow raycast={() => null}>
-        <meshStandardMaterial roughness={0.95} map={leaf} />
-      </instancedMesh>
-      <instancedMesh ref={trunks} args={[trunk(), undefined, TREES.length]} frustumCulled={false} dispose={null} castShadow raycast={() => null}>
-        <meshStandardMaterial color="#5d4a38" roughness={1} />
-      </instancedMesh>
-    </>
-  )
+  return null
+}
+
+/** three.js의 setHSL과 같은 변환. 결과는 선형 색 */
+function hsl(h: number, s: number, l: number, out: Color3) {
+  const f = (n: number) => {
+    const k = (n + h * 12) % 12
+    const a = s * Math.min(l, 1 - l)
+    return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))
+  }
+  out.set(f(0), f(8), f(4))
+  return out.toLinearSpaceToRef(out)
 }
 
 // ── 자동차 ────────────────────────────────────────────────────
-const carBody = once(() => mergeGeometries([
-  new RoundedBoxGeometry(1.82, 0.62, 4.5, 3, 0.2).translate(0, 0.62, 0),
-  new RoundedBoxGeometry(1.5, 0.1, 1.9, 2, 0.05).translate(0, 1.44, -0.25),
-])!)
+const carBody = once(() => Geo.merge([
+  roundedBox(1.82, 0.62, 4.5, 0.2).translate(0, 0.62, 0),
+  roundedBox(1.5, 0.1, 1.9, 0.05).translate(0, 1.44, -0.25),
+]))
 const carCabin = once(() => {
-  const g = new RoundedBoxGeometry(1.66, 0.62, 2.7, 3, 0.12)
-  const p = g.attributes.position
-  for (let i = 0; i < p.count; i++) if (p.getY(i) > 0) p.setXYZ(i, p.getX(i) * 0.86, p.getY(i), p.getZ(i) * 0.7)
-  g.computeVertexNormals()
-  return g.translate(0, 1.12, -0.25)
+  const g = roundedBox(1.66, 0.62, 2.7, 0.12)
+  for (let i = 0; i < g.count; i++) if (g.pos[i * 3 + 1] > 0) {
+    g.pos[i * 3] *= 0.86
+    g.pos[i * 3 + 2] *= 0.7
+  }
+  return g.normals().translate(0, 1.12, -0.25)
 })
-const carWheels = once(() => mergeGeometries([-0.8, 0.8].flatMap((x) => [-1.4, 1.4].map((z) => new THREE.CylinderGeometry(0.33, 0.33, 0.24, 18).rotateZ(Math.PI / 2).translate(x, 0.33, z))))!)
+const carWheels = once(() => Geo.merge([-0.8, 0.8].flatMap((x) => [-1.4, 1.4].map((z) => cylinder(0.33, 0.33, 0.24, 18).rotateZ(Math.PI / 2).translate(x, 0.33, z)))))
 const PAINT = ['#e9eaeb', '#e9eaeb', '#2a2d31', '#8d9398', '#2f4a6b', '#7c2a26', '#c9ccce']
+const paintMat = perScene((scene) => std(scene, 'paint', '#ffffff', 0.25, 0.35))
 
 function Cars() {
-  const refs = [useRef<THREE.InstancedMesh>(null), useRef<THREE.InstancedMesh>(null), useRef<THREE.InstancedMesh>(null)]
-  const paint = useMemo(() => new THREE.MeshStandardMaterial({ roughness: 0.25, metalness: 0.35 }), [])
-  useLayoutEffect(() => {
-    const o = new THREE.Object3D()
-    CARS.forEach((c, i) => {
-      o.position.set(c.x, 0.05, c.z)
-      o.rotation.y = c.r
-      o.updateMatrix()
-      for (const r of refs) r.current!.setMatrixAt(i, o.matrix)
-      refs[0].current!.setColorAt(i, new THREE.Color(PAINT[Math.floor(hash(i * 13 + 1) * PAINT.length)]))
+  useNodes((scene) => {
+    const m = materials(scene)
+    const mats = CARS.map((c) => Matrix.Compose(Vector3.One(), Quaternion.RotationYawPitchRoll(c.r, 0, 0), new Vector3(c.x, 0.05, c.z)))
+    const colors = CARS.flatMap((_, i) => {
+      const c = Color3.FromHexString(PAINT[Math.floor(hash(i * 13 + 1) * PAINT.length)]).toLinearSpace()
+      return [c.r, c.g, c.b, 1]
     })
-    for (const r of refs) r.current!.instanceMatrix.needsUpdate = true
-    refs[0].current!.instanceColor!.needsUpdate = true
+    const parts: [Geo, Mesh['material'], number[]?][] = [[carBody(), paintMat(scene), colors], [carCabin(), m.glass], [carWheels(), m.cableDark]]
+    return parts.map(([g, mat, col]) => {
+      const x = scatter(scene, g, mats, col)
+      x.material = mat
+      return x
+    })
   }, [])
-  const m = materials()
-  return [
-    [carBody(), paint],
-    [carCabin(), m.glass],
-    [carWheels(), m.cableDark],
-  ].map(([g, mat], i) => (
-    <instancedMesh key={i} ref={refs[i]} args={[g as THREE.BufferGeometry, mat as THREE.Material, CARS.length]} frustumCulled={false} dispose={null} castShadow receiveShadow raycast={() => null} />
-  ))
+  return null
 }
 
 export function Campus() {

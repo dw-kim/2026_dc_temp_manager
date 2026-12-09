@@ -1,5 +1,5 @@
 /** 154kV 변전소: 송전 철탑에서 인입 철구, 차단기, 모선을 거쳐 주변압기로 들어간다 */
-import * as THREE from 'three'
+import { Vector3 } from './babylon'
 import type { Batch } from './batch'
 import type { V3 } from './world'
 
@@ -27,10 +27,14 @@ function lattice(b: Batch, x: number, z: number, h: number, w0: number, w1: numb
 }
 
 function insulator(b: Batch, a: V3, c: V3, r = 0.2) {
-  const [p, q] = [new THREE.Vector3(...a), new THREE.Vector3(...c)]
-  const n = Math.max(4, Math.round(p.distanceTo(q) / 0.24))
+  const [p, q] = [new Vector3(...a), new Vector3(...c)]
+  const n = Math.max(4, Math.round(Vector3.Distance(p, q) / 0.24))
+  const at = (k: number): V3 => {
+    const v = Vector3.Lerp(p, q, k)
+    return [v.x, v.y, v.z]
+  }
   b.cyl('copper', a, c, r * 0.5, 8)
-  for (let i = 0; i < n; i++) b.cyl('copper', p.clone().lerp(q, (i + 0.25) / n).toArray(), p.clone().lerp(q, (i + 0.6) / n).toArray(), r, 12)
+  for (let i = 0; i < n; i++) b.cyl('copper', at((i + 0.25) / n), at((i + 0.6) / n), r, 12)
 }
 
 /** 애자가 달린 지지대. 꼭대기 높이는 base + h */

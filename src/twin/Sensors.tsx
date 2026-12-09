@@ -1,14 +1,16 @@
 /** 3D 공간의 온습도계: 기기 모형, 값 카드, 설치할 위치 고르기, 목록 */
-import { useFrame, useThree } from '@react-three/fiber'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import * as THREE from 'three'
+import { Matrix, TransformNode, type DynamicTexture } from './babylon'
+import { useEffect, useRef, useState } from 'react'
 import { HALLS, ROOM } from '../model/layout'
 import { HEIGHTS, clearPath, findSpot, read, useSensors, type Sensor, type Spot } from '../sensors'
 import { useApp } from '../store'
 import { Slider } from '../ui/parts'
-import { Batch, Batched, once } from './batch'
+import { Batch, meshOf, once } from './batch'
+import { useFrame, useNodes, useStage } from './engine'
+import { cylinder, plane } from './geo'
+import { basic, materials, std } from './materials'
 import { Tag } from './Tags'
-import { canvasTexture } from './textures'
+import { canvasTexture, perScene, redraw } from './textures'
 import { toLocal, toWorld, turn, unturn, type Pose, type V3 } from './world'
 
 /** 정면이 +z를 향하는 본체 */
@@ -19,14 +21,17 @@ const body = once(() =>
     .cyl('steel', [0, 0.12, 0], [0, 0.17, 0], 0.012, 10)
     .build(),
 )
+const screen = once(() => plane(0.168, 0.194))
+const stand = once(() => cylinder(0.15, 0.16, 0.03, 24))
+const pole = once(() => cylinder(0.012, 0.012, 1, 10))
+const poleMats = perScene((scene) => ({
+  pole: std(scene, 'pole', '#b4babe', 0.4, 0.6),
+  base: std(scene, 'stand', '#626c74', 0.5),
+}))
 
 /** 값이 찍히는 액정 */
-function Display({ t, rh }: { t: number; rh: number }) {
-  const tex = useMemo(() => canvasTexture(256, 296, () => {}), [])
-  useEffect(() => () => tex.dispose(), [tex])
-  const [a, b] = [`${t.toFixed(1)}°C`, `${rh.toFixed(0)}%`]
-  useEffect(() => {
-    const g = (tex.image as HTMLCanvasElement).getContext('2d')!
+function drawDisplay(t: DynamicTexture, a: string, b: string) {
+  redraw(t, (g) => {
     g.fillStyle = '#c9d6c4'
     g.fillRect(0, 0, 256, 296)
     g.fillStyle = '#141a14'
@@ -37,62 +42,81 @@ function Display({ t, rh }: { t: number; rh: number }) {
     g.font = '700 74px system-ui, sans-serif'
     g.fillText(a, 128, 116, 240)
     g.fillText(b, 128, 260, 240)
-    tex.needsUpdate = true
-  }, [tex, a, b])
-  return (
-    <mesh position-z={0.019} raycast={() => null}>
-      <planeGeometry args={[0.168, 0.194]} />
-      <meshBasicMaterial map={tex} />
-    </mesh>
-  )
+  })
 }
 
 function Device({ spot, name, inside, selected, onSelect }: { spot: Spot; name: string; inside: boolean; selected?: boolean; onSelect?(): void }) {
   const snap = useApp((s) => s.halls[spot.hall].snap)
   const { t, rh } = read(snap, spot.at)
-  const head = useRef<THREE.Group>(null)
   const [seen, setSeen] = useState(true)
   const at = toWorld(spot.hall, spot.at)
   const normal = turn(spot.normal)
-  useFrame(({ camera }) => {
+  const drop = spot.mount === 'stand' ? spot.at[1] : spot.mount === 'top' ? 0.2 : 0
+  const made = useNodes((scene) => {
+    const root = new TransformNode('meter', scene)
+    const head = new TransformNode('meter-head', scene)
+    head.parent = root
+    const m = materials(scene)
+    const parts = body().map(({ mat, geo }) => {
+      const x = meshOf(scene, mat, geo)
+      x.material = m[mat]
+      x.parent = head
+      return x
+    })
+    const tex = canvasTexture(scene, 256, 296, () => {}, false)
+    const lcd = meshOf(scene, 'lcd', screen())
+    lcd.material = basic(scene, 'lcd', '#ffffff', { map: tex })
+    lcd.position.z = 0.019
+    lcd.parent = head
+    const k = poleMats(scene)
+    const extra = []
+    if (drop > 0) {
+      const p = meshOf(scene, 'pole', pole())
+      p.material = k.pole
+      p.scaling.y = drop
+      p.position.y = -drop / 2
+      p.parent = root
+      extra.push(p)
+    }
+    if (spot.mount === 'stand') {
+      const b = meshOf(scene, 'stand', stand())
+      b.material = k.base
+      b.position.y = 0.015 - spot.at[1]
+      b.parent = root
+      extra.push(b)
+    }
+    root.onDisposeObservable.addOnce(() => {
+      lcd.material?.dispose()
+      tex.dispose()
+    })
+    return { root, head, tex, nodes: [root, head, ...parts, lcd, ...extra] }
+  }, [drop, spot.mount])
+  const [a, b] = [`${t.toFixed(1)}°C`, `${rh.toFixed(0)}%`]
+  useEffect(() => {
+    if (made) drawDisplay(made.tex, a, b)
+  }, [made, a, b])
+  useEffect(() => {
+    made?.root.position.set(...at)
+  }, [made, at[0], at[1], at[2]])
+  useFrame((_, __, { camera }) => {
+    if (!made) return
     // 옆면에 붙인 것은 바깥쪽을, 나머지는 보는 사람을 향한다
     const [x, z] = spot.mount === 'side' ? [normal[0], normal[2]] : [camera.position.x - at[0], camera.position.z - at[2]]
-    head.current!.rotation.y = Math.atan2(x, z)
+    made.head.rotation.y = Math.atan2(x, z)
     // 통로에서는 랙 너머에 있는 카드를 감춘다
-    const v = !inside || clearPath(toLocal(spot.hall, camera.position.toArray()), spot.at)
+    const v = !inside || clearPath(toLocal(spot.hall, [camera.position.x, camera.position.y, camera.position.z]), spot.at)
     if (v !== seen) setSeen(v)
   })
-  const drop = spot.mount === 'stand' ? spot.at[1] : spot.mount === 'top' ? 0.2 : 0
   return (
-    <>
-      <group position={at}>
-        <group ref={head}>
-          <Batched built={body()} cast={false} />
-          <Display t={t} rh={rh} />
-        </group>
-        {drop > 0 && (
-          <mesh position={[0, -drop / 2, 0]} raycast={() => null}>
-            <cylinderGeometry args={[0.012, 0.012, drop, 10]} />
-            <meshStandardMaterial color="#b4babe" roughness={0.4} metalness={0.6} />
-          </mesh>
-        )}
-        {spot.mount === 'stand' && (
-          <mesh position={[0, 0.015 - spot.at[1], 0]} raycast={() => null}>
-            <cylinderGeometry args={[0.15, 0.16, 0.03, 24]} />
-            <meshStandardMaterial color="#626c74" roughness={0.5} />
-          </mesh>
-        )}
-      </group>
-      {seen && (
-        <Tag at={[at[0], at[1] + 0.17, at[2]]} lift={26} small>
-          <button className={selected ? 'meter on' : 'meter'} onClick={onSelect}>
-            <span>{name}</span>
-            <b>{t.toFixed(1)}°C</b>
-            <b>{rh.toFixed(0)}%</b>
-          </button>
-        </Tag>
-      )}
-    </>
+    seen && (
+      <Tag at={[at[0], at[1] + 0.17, at[2]]} lift={26} small>
+        <button className={selected ? 'meter on' : 'meter'} onClick={onSelect}>
+          <span>{name}</span>
+          <b>{t.toFixed(1)}°C</b>
+          <b>{rh.toFixed(0)}%</b>
+        </button>
+      </Tag>
+    )
   )
 }
 
@@ -111,19 +135,19 @@ export function Sensors({ halls, inside, adding, onDone }: { halls: number[]; in
 
 /** 마우스가 가리키는 곳의 값을 미리 보여주고, 누르면 설치한다 */
 function Placer({ halls, inside, onDone }: { halls: number[]; inside: boolean; onDone(): void }) {
-  const el = useThree((s) => s.gl.domElement)
-  const camera = useThree((s) => s.camera)
+  const { scene, camera, canvas: el, engine } = useStage()
   const [spot, setSpot] = useState<Spot | null>(null)
   const latest = useRef({ halls, onDone })
   latest.current = { halls, onDone }
   useEffect(() => {
-    const ray = new THREE.Raycaster()
     const find = (e: MouseEvent) => {
       const r = el.getBoundingClientRect()
-      ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), camera)
-      const { origin, direction } = ray.ray
+      const k = engine.getRenderWidth() / r.width
+      const ray = scene.createPickingRay((e.clientX - r.left) * k, (e.clientY - r.top) * k, Matrix.Identity(), camera)
+      const o: V3 = [ray.origin.x, ray.origin.y, ray.origin.z]
+      const d: V3 = [ray.direction.x, ray.direction.y, ray.direction.z]
       return latest.current.halls
-        .map((h) => findSpot(h, toLocal(h, origin.toArray()), unturn(direction.toArray())))
+        .map((h) => findSpot(h, toLocal(h, o), unturn(d)))
         .filter((s) => s !== null)
         .sort((a, b) => a.dist - b.dist)[0] ?? null
     }
@@ -156,7 +180,7 @@ function Placer({ halls, inside, onDone }: { halls: number[]; inside: boolean; o
       window.removeEventListener('keydown', onKey)
       el.style.cursor = cursor
     }
-  }, [el, camera])
+  }, [el, camera, scene, engine])
   return spot && <Device spot={spot} name="여기에 설치" inside={inside} />
 }
 

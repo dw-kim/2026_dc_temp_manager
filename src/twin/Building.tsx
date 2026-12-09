@@ -1,13 +1,13 @@
 /** 건물: 층별 외벽, 단면으로 자른 층의 내부, 지하 기계·전기실, 옥상 */
-import { useFrame } from '@react-three/fiber'
+import { Matrix, Quaternion, Vector3 } from './babylon'
 import { useMemo, useRef } from 'react'
-import * as THREE from 'three'
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { Batch, Batched, once, type Built } from './batch'
+import { useFrame, useNodes } from './engine'
+import { box, cylinder, Geo, plane, torus } from './geo'
 import { drawGenerators } from './generators'
-import { materials } from './materials'
+import { materials, std } from './materials'
 import { drawOffice } from './office'
-import { createTextTexture } from './textures'
+import { createTextTexture, perScene } from './textures'
 import { CUT, T, wall } from './walls'
 import { AREA_L, AREA_Z, BUILDING, FLOOR_H, HALL_X, PLENUM_H, ROOF, ROOM_Z, ZONE, ZONES, levelY } from './world'
 
@@ -333,8 +333,8 @@ function roofZone(b: Batch, y: number) {
     b.box('louver', t.x, y + 0.6 + h * 0.52, t.z, w - 0.12, h * 0.5, w - 0.12)
     b.box('white', t.x, y + 0.6 + h * 0.86, t.z, w, h * 0.2, w)
     for (const ex of [-1, 1]) for (const ez of [-1, 1]) b.box('white', t.x + ex * (w / 2 - 0.08), y + 0.6 + h / 2, t.z + ez * (w / 2 - 0.08), 0.16, h, 0.16)
-    b.add('steel', new THREE.CylinderGeometry(1.72, 1.85, 0.75, 32, 1, true).translate(t.x, y + 0.6 + h * 0.96 + 0.37, t.z))
-    b.add('steel', new THREE.TorusGeometry(1.72, 0.05, 8, 32).rotateX(Math.PI / 2).translate(t.x, y + 0.6 + h * 0.96 + 0.74, t.z))
+    b.add('steel', cylinder(1.72, 1.85, 0.75, 32, true).translate(t.x, y + 0.6 + h * 0.96 + 0.37, t.z))
+    b.add('steel', torus(1.72, 0.05, 32).translate(t.x, y + 0.6 + h * 0.96 + 0.74, t.z))
     b.cyl('black', [t.x, y + 0.6 + h * 0.96, t.z], [t.x, y + 0.6 + h * 0.96 + 0.03, t.z], 1.68, 32)
     for (const [mat, dz, dy] of [['condenser', 2.9, 0.9], ['condenser', 3.5, 1.5]] as const) b.pipe(mat, [[t.x + (dy > 1 ? 0.9 : -0.9), y + dy, t.z + 2.2], [t.x + (dy > 1 ? 0.9 : -0.9), y + dy, t.z + dz]], 0.17)
   }
@@ -354,43 +354,57 @@ function roofZone(b: Batch, y: number) {
   // 태양광 패널
   for (let r = 0; r < 3; r++)
     for (let i = 0; i < 16; i++) {
-      const g = new THREE.BoxGeometry(1.9, 0.05, 1.5).rotateX(0.42).translate(-18 + i * 2.1, y + 0.75, 9.4 + r * 2.6)
+      const g = box(1.9, 0.05, 1.5).rotateX(0.42).translate(-18 + i * 2.1, y + 0.75, 9.4 + r * 2.6)
       b.add('glass', g)
       b.box('steel', -18 + i * 2.1, y + 0.45, 8.9 + r * 2.6, 0.06, 0.9, 0.06)
     }
 }
 
 const towerFan = once(() => {
-  const blades = Array.from({ length: 6 }, (_, i) => new THREE.BoxGeometry(1.4, 0.03, 0.42).rotateX(0.4).translate(0.88, 0, 0).rotateY((i * Math.PI) / 3))
-  return mergeGeometries([...blades, new THREE.CylinderGeometry(0.28, 0.32, 0.25, 16)])!
+  const blades = Array.from({ length: 6 }, (_, i) => box(1.4, 0.03, 0.42).rotateX(0.4).translate(0.88, 0, 0).rotateY((i * Math.PI) / 3))
+  return Geo.merge([...blades, cylinder(0.28, 0.32, 0.25, 16)])
 })
 
 function TowerFans() {
-  const ref = useRef<THREE.InstancedMesh>(null)
   const a = useRef(0)
-  const o = useMemo(() => new THREE.Object3D(), [])
   const still = useMemo(() => matchMedia('(prefers-reduced-motion: reduce)').matches, [])
-  useFrame((_, dt) => {
-    if (!still) a.current += Math.min(dt, 0.1) * 5
+  const made = useNodes((scene) => {
+    const m = towerFan().mesh('tower-fan', scene)
+    m.material = materials(scene).white
+    m.isPickable = false
+    m.alwaysSelectAsActiveMesh = true
+    const buf = new Float32Array(TOWERS.length * 16)
+    m.thinInstanceSetBuffer('matrix', buf, 16, false)
+    return { m, buf, nodes: [m] }
+  }, [])
+  const q = useMemo(() => new Quaternion(), [])
+  useFrame((dt) => {
+    if (!made) return
+    if (!still) a.current += dt * 5
     TOWERS.forEach((t, i) => {
-      o.position.set(t.x, levelY(ROOF) + 0.6 + TOWER_H * 0.96 + 0.42, t.z)
-      o.rotation.y = a.current + i
-      o.updateMatrix()
-      ref.current!.setMatrixAt(i, o.matrix)
+      Quaternion.RotationYawPitchRollToRef(a.current + i, 0, 0, q)
+      Matrix.Compose(Vector3.OneReadOnly as Vector3, q, new Vector3(t.x, levelY(ROOF) + 0.6 + TOWER_H * 0.96 + 0.42, t.z)).copyToArray(made.buf, i * 16)
     })
-    ref.current!.instanceMatrix.needsUpdate = true
+    made.m.thinInstanceBufferUpdated('matrix')
   })
-  return <instancedMesh ref={ref} args={[towerFan(), materials().white, TOWERS.length]} frustumCulled={false} dispose={null} raycast={() => null} />
+  return null
 }
 
+const signMaterial = perScene((scene) => {
+  const m = std(scene, 'sign', '#223640', 0.5, 0, { map: createTextTexture(scene, 'DATA CENTER', '#eef2f4', null) })
+  m.useAlphaFromAlbedoTexture = true
+  m.transparencyMode = 1 // 알파 테스트
+  return m
+})
 function Sign() {
-  const map = useMemo(() => createTextTexture('DATA CENTER', '#eef2f4', null), [])
-  return (
-    <mesh position={[x0 + 7.6, levelY(ROOF) - 1.02, z1 + 0.04]} raycast={() => null}>
-      <planeGeometry args={[9, 2.25]} />
-      <meshStandardMaterial map={map} transparent roughness={0.5} color="#223640" />
-    </mesh>
-  )
+  useNodes((scene) => {
+    const m = plane(9, 2.25).mesh('sign', scene)
+    m.material = signMaterial(scene)
+    m.position.set(x0 + 7.6, levelY(ROOF) - 1.02, z1 + 0.04)
+    m.isPickable = false
+    return m
+  }, [])
+  return null
 }
 
 const shells = [1, 2, 3].map((l) => once(() => shell(l)))

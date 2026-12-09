@@ -1,6 +1,6 @@
 /** 3D 공간의 지점을 지시선으로 가리키는 카드 */
-import { Html } from '@react-three/drei'
-import { createContext, useContext, type ReactNode, type RefObject } from 'react'
+import { createContext, useContext, useRef, type ReactNode, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { AREAS, CRACS, DX, DY, DZ, HALLS, HALL_LEVELS, RACKS, RACK_LEVELS, ROOM, hallsIn, hallsOn } from '../model/layout'
 import { useApp } from '../store'
 import { CATALOG } from '../model/equipment'
@@ -10,6 +10,7 @@ import { OFFICE_LABELS } from './office'
 import { StatusIcon } from '../ui/parts'
 import { AREA_Z, BUILDING, FLOOR_H, ROOF, SERVICE, ZONES, levelName, levelY, toWorld, type Service, type V3 } from './world'
 import { inletStatus } from '../ui/format'
+import { project, useFrame, useStage } from './engine'
 
 /** 카드가 붙을 자리. 캔버스의 이벤트 요소는 도중에 바뀌므로 따로 둔다. */
 export const TagLayer = createContext<RefObject<HTMLDivElement | null>>({ current: null })
@@ -17,13 +18,31 @@ export const TagLayer = createContext<RefObject<HTMLDivElement | null>>({ curren
 /** lift: 지시선 길이(px) */
 export function Tag({ at, lift, children, small }: { at: V3; lift: number; children: ReactNode; small?: boolean }) {
   const layer = useContext(TagLayer)
-  return (
-    <Html position={at} zIndexRange={[5, 0]} portal={layer as RefObject<HTMLElement>}>
+  const stage = useStage()
+  const el = useRef<HTMLDivElement>(null)
+  // 매 프레임 화면 좌표를 다시 구해 옮긴다. 카메라 뒤에 있으면 감춘다.
+  useFrame(() => {
+    const d = el.current
+    if (!d) return
+    const s = project(stage, at)
+    if (!s) {
+      d.style.visibility = 'hidden'
+      return
+    }
+    d.style.visibility = ''
+    d.style.transform = `translate3d(${s[0].toFixed(1)}px, ${s[1].toFixed(1)}px, 0)`
+    // 가까운 카드가 먼 카드 위에 온다
+    d.style.zIndex = String(Math.max(0, 5 - Math.floor(s[2] / 80)))
+  })
+  if (!layer.current) return null
+  return createPortal(
+    <div ref={el} style={{ position: 'absolute', left: 0, top: 0, visibility: 'hidden' }}>
       <div className={small ? 'tag small' : 'tag'} style={{ paddingBottom: lift }}>
         <div>{children}</div>
         <i style={{ height: lift }} />
       </div>
-    </Html>
+    </div>,
+    layer.current,
   )
 }
 

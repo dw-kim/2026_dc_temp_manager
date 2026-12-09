@@ -1,5 +1,5 @@
 /** 외부 이미지 없이 캔버스로 그리는 텍스처들 */
-import * as THREE from 'three'
+import { Constants, DynamicTexture, RawTexture, Texture, type Scene } from './babylon'
 import { CATALOG, RACK_U, hash, type EquipType, type Layout } from '../model/equipment'
 import { NR, RACKS, RACKS_PER_ROW, ROWS } from '../model/layout'
 import { thermalRGB } from '../ui/format'
@@ -16,11 +16,31 @@ const CW = 256
 const CH = 840
 const U = CH / RACK_U
 
-function canvas(w: number, h: number) {
-  const c = document.createElement('canvas')
-  c.width = w
-  c.height = h
-  return [c, c.getContext('2d')!] as const
+/** 장면 하나에 한 번만 만든다. 장면이 사라지면 함께 사라진다. */
+export function perScene<T>(make: (scene: Scene) => T) {
+  const cache = new WeakMap<Scene, T>()
+  return (scene: Scene) => {
+    let v = cache.get(scene)
+    if (!v) cache.set(scene, (v = make(scene)))
+    return v
+  }
+}
+
+/** 캔버스에 그린 그림. sRGB 그림이라 재질에서는 선형으로 풀어 쓴다. */
+export function canvasTexture(scene: Scene, w: number, h: number, draw: (g: CanvasRenderingContext2D) => void, mips = true) {
+  const t = new DynamicTexture('canvas', { width: w, height: h }, scene, mips, Texture.TRILINEAR_SAMPLINGMODE)
+  draw(t.getContext() as unknown as CanvasRenderingContext2D)
+  t.update(true)
+  t.wrapU = t.wrapV = Texture.WRAP_ADDRESSMODE
+  t.anisotropicFilteringLevel = 8
+  t.hasAlpha = true
+  return t
+}
+
+/** 다시 그릴 수 있는 캔버스 텍스처 */
+export function redraw(t: DynamicTexture, draw: (g: CanvasRenderingContext2D) => void) {
+  draw(t.getContext() as unknown as CanvasRenderingContext2D)
+  t.update(true)
 }
 
 function drawDevice(g: CanvasRenderingContext2D, type: EquipType, x: number, y: number, w: number, h: number, seed: number) {
@@ -81,52 +101,53 @@ function drawDevice(g: CanvasRenderingContext2D, type: EquipType, x: number, y: 
   }
 }
 
-export function createFaceAtlas() {
+export const createFaceAtlas = (scene: Scene) => {
   const K = 2 // 확대 배율
-  const [c, g] = canvas(FACES.cols * CW * K, FACES.maxU * U * K)
-  g.scale(K, K)
   const H = FACES.maxU * U
-  g.fillStyle = '#08090a'
-  g.fillRect(0, 0, FACES.cols * CW, H)
-  TYPES.forEach((t, i) => drawDevice(g, t, i * CW, H - CATALOG[t].u * U, CW, CATALOG[t].u * U, i * 13))
-  g.fillStyle = '#1b1e21'
-  g.fillRect(BLANK * CW, H - U + 1, CW, U - 2)
-  const t = new THREE.CanvasTexture(c)
-  t.colorSpace = THREE.SRGBColorSpace
-  t.anisotropy = 8
+  const t = canvasTexture(scene, FACES.cols * CW * K, H * K, (g) => {
+    g.scale(K, K)
+    g.fillStyle = '#08090a'
+    g.fillRect(0, 0, FACES.cols * CW, H)
+    TYPES.forEach((t, i) => drawDevice(g, t, i * CW, H - CATALOG[t].u * U, CW, CATALOG[t].u * U, i * 13))
+    g.fillStyle = '#1b1e21'
+    g.fillRect(BLANK * CW, H - U + 1, CW, U - 2)
+  })
+  t.wrapU = t.wrapV = Texture.CLAMP_ADDRESSMODE
   return t
 }
 
 /** 랙 옆으로 늘어진 케이블. 투명 배경의 몇 가지 변형을 랙마다 돌려 쓴다. */
-export function createCableAtlas() {
-  const [c, g] = canvas(CABLE_VARIANTS * CW, CH)
-  for (let v = 0; v < CABLE_VARIANTS; v++)
-    for (let k = 0; k < 6; k++) {
-      const ox = v * CW
-      const side = k % 2 ? CW - 18 : 18
-      const y = CH * (0.06 + 0.85 * hash(v * 9 + k + 3))
-      g.strokeStyle = ['#2f6fb0', '#8a8f94', '#b99a3a', '#2f8f63'][(k + v) % 4]
-      g.lineWidth = 2.5
-      g.beginPath()
-      g.moveTo(ox + side, 10)
-      g.lineTo(ox + side + (k - 3) * 1.2, y - 30)
-      g.quadraticCurveTo(ox + side, y, ox + side + (k % 2 ? -34 : 34), y)
-      g.stroke()
-    }
-  const t = new THREE.CanvasTexture(c)
-  t.colorSpace = THREE.SRGBColorSpace
-  t.anisotropy = 8
+export const createCableAtlas = (scene: Scene) => {
+  const t = canvasTexture(scene, CABLE_VARIANTS * CW, CH, (g) => {
+    for (let v = 0; v < CABLE_VARIANTS; v++)
+      for (let k = 0; k < 6; k++) {
+        const ox = v * CW
+        const side = k % 2 ? CW - 18 : 18
+        const y = CH * (0.06 + 0.85 * hash(v * 9 + k + 3))
+        g.strokeStyle = ['#2f6fb0', '#8a8f94', '#b99a3a', '#2f8f63'][(k + v) % 4]
+        g.lineWidth = 2.5
+        g.beginPath()
+        g.moveTo(ox + side, 10)
+        g.lineTo(ox + side + (k - 3) * 1.2, y - 30)
+        g.quadraticCurveTo(ox + side, y, ox + side + (k % 2 ? -34 : 34), y)
+        g.stroke()
+      }
+  })
+  t.wrapU = t.wrapV = Texture.CLAMP_ADDRESSMODE
   return t
 }
 
 /** 랙×U마다 [온도, 그림 번호, 장비 안에서의 U 순번, 장비 높이]. 가로 = 랙, 세로 = U(아래→위) */
-export function createRackMap() {
-  const t = new THREE.DataTexture(new Float32Array(NR * RACK_U * 4), NR, RACK_U, THREE.RGBAFormat, THREE.FloatType)
-  t.needsUpdate = true
-  return t
+export interface RackMap {
+  tex: RawTexture
+  data: Float32Array
 }
-export function fillRackMap(tex: THREE.DataTexture, layout: Layout, deviceT: Float32Array, inletAt: (rack: number, u: number) => number) {
-  const a = tex.image.data as unknown as Float32Array
+export function createRackMap(scene: Scene): RackMap {
+  const data = new Float32Array(NR * RACK_U * 4)
+  const tex = RawTexture.CreateRGBATexture(data, NR, RACK_U, scene, false, false, Texture.NEAREST_SAMPLINGMODE, Constants.TEXTURETYPE_FLOAT)
+  return { tex, data }
+}
+export function fillRackMap({ tex, data: a }: RackMap, layout: Layout, deviceT: Float32Array, inletAt: (rack: number, u: number) => number) {
   for (let r = 0; r < NR; r++)
     for (let u = 0; u < RACK_U; u++) {
       const o = (r + u * NR) * 4
@@ -145,76 +166,64 @@ export function fillRackMap(tex: THREE.DataTexture, layout: Layout, deviceT: Flo
       a[o + 3] = h
     }
   })
-  tex.needsUpdate = true
+  tex.update(a)
 }
 
-export function createColormap() {
-  const a = new Uint8Array(256 * 4)
-  for (let i = 0; i < 256; i++) a.set([...thermalRGB(i / 255), 255], i * 4)
-  const t = new THREE.DataTexture(a, 256, 1)
-  t.colorSpace = THREE.SRGBColorSpace
-  t.minFilter = t.magFilter = THREE.LinearFilter
-  t.needsUpdate = true
-  return t
+const linear = (c: number) => {
+  const v = c / 255
+  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
 }
 
-export function createLabelAtlas() {
-  const [c, g] = canvas(LABELS.cols * 128, LABELS.rows * 32)
-  g.fillStyle = '#16181b'
-  g.fillRect(0, 0, c.width, c.height)
-  g.fillStyle = '#e8eaec'
-  g.font = '600 20px system-ui, sans-serif'
-  g.textAlign = 'center'
-  g.textBaseline = 'middle'
-  for (const r of RACKS) g.fillText(`RACK ${r.id}`, ((r.index % LABELS.cols) + 0.5) * 128, (r.row.index + 0.5) * 32 + 1)
-  const t = new THREE.CanvasTexture(c)
-  t.colorSpace = THREE.SRGBColorSpace
-  t.anisotropy = 8
+/** 온도 색표. 셰이더가 선형 색으로 바로 쓰도록 미리 풀어 둔다. */
+export const createColormap = perScene((scene) => {
+  const a = new Float32Array(256 * 4)
+  for (let i = 0; i < 256; i++) a.set([...thermalRGB(i / 255).map(linear), 1], i * 4)
+  const t = RawTexture.CreateRGBATexture(a, 256, 1, scene, false, false, Texture.BILINEAR_SAMPLINGMODE, Constants.TEXTURETYPE_FLOAT)
+  t.wrapU = t.wrapV = Texture.CLAMP_ADDRESSMODE
   return t
-}
+})
+
+export const createLabelAtlas = (scene: Scene) =>
+  canvasTexture(scene, LABELS.cols * 128, LABELS.rows * 32, (g) => {
+    g.fillStyle = '#16181b'
+    g.fillRect(0, 0, LABELS.cols * 128, LABELS.rows * 32)
+    g.fillStyle = '#e8eaec'
+    g.font = '600 20px system-ui, sans-serif'
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    for (const r of RACKS) g.fillText(`RACK ${r.id}`, ((r.index % LABELS.cols) + 0.5) * 128, (r.row.index + 0.5) * 32 + 1)
+  })
 
 /** 위에서 내려다볼 때 읽는 랙 상판 번호. 투명 배경 */
-export function createRoofAtlas() {
-  return canvasTexture(LABELS.cols * 128, LABELS.rows * 64, (g) => {
+export const createRoofAtlas = (scene: Scene) =>
+  canvasTexture(scene, LABELS.cols * 128, LABELS.rows * 64, (g) => {
+    g.clearRect(0, 0, LABELS.cols * 128, LABELS.rows * 64)
     g.fillStyle = '#dfe6ec'
     g.font = '700 50px system-ui, sans-serif'
     g.textAlign = 'center'
     g.textBaseline = 'middle'
     for (const r of RACKS) g.fillText(r.id, ((r.index % LABELS.cols) + 0.5) * 128, (r.row.index + 0.5) * 64 + 3)
   })
-}
 
 /** 표지판·이름표. 높이에 맞춰 글자 크기를 정한다. */
-export function createTextTexture(text: string, ink = '#111', paper: string | null = '#eceef0') {
-  return canvasTexture(
-    512, 128,
-    (g) => {
-      if (paper) {
-        g.fillStyle = paper
-        g.fillRect(0, 0, 512, 128)
-      }
-      g.fillStyle = ink
-      g.font = '700 68px system-ui, "Malgun Gothic", sans-serif'
-      g.textAlign = 'center'
-      g.textBaseline = 'middle'
-      g.fillText(text, 256, 68, 490)
-    },
-  )
-}
-
-export function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) {
-  const [c, g] = canvas(w, h)
-  draw(g)
-  const t = new THREE.CanvasTexture(c)
-  t.colorSpace = THREE.SRGBColorSpace
-  t.wrapS = t.wrapT = THREE.RepeatWrapping
-  t.anisotropy = 8
-  return t
+export function createTextTexture(scene: Scene, text: string, ink = '#111', paper: string | null = '#eceef0') {
+  return canvasTexture(scene, 512, 128, (g) => {
+    g.clearRect(0, 0, 512, 128)
+    if (paper) {
+      g.fillStyle = paper
+      g.fillRect(0, 0, 512, 128)
+    }
+    g.fillStyle = ink
+    g.font = '700 68px system-ui, "Malgun Gothic", sans-serif'
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    g.fillText(text, 256, 68, 490)
+  })
 }
 
 /** 이어 붙여도 이음매가 없는 얼룩 질감 */
-export function noiseTexture(base: string, amount: number) {
-  return canvasTexture(512, 512, (g) => {
+export function noiseTexture(scene: Scene, base: string, amount: number) {
+  return canvasTexture(scene, 512, 512, (g) => {
     g.fillStyle = base
     g.fillRect(0, 0, 512, 512)
     const blob = (x: number, y: number, r: number, a: number, light: boolean) => {
@@ -232,8 +241,8 @@ export function noiseTexture(base: string, amount: number) {
   })
 }
 
-export function createFloorTexture(perforated: boolean) {
-  return canvasTexture(128, 128, (g) => {
+export function createFloorTexture(scene: Scene, perforated: boolean) {
+  return canvasTexture(scene, 128, 128, (g) => {
     g.fillStyle = perforated ? '#9a9fa3' : '#c3c7c9'
     g.fillRect(0, 0, 128, 128)
     if (!perforated)
