@@ -13,6 +13,7 @@ import { Batch, Batched, once } from './batch'
 import { cuttable, isCut } from './cutaway'
 import { HeatVolume, Slice, type SliceMode } from './HeatVolume'
 import { materials } from './materials'
+import { Panels, rackDead, useBreakers } from './Panels'
 import { reflective } from './Mirror'
 import { SelectedRack } from './Selected'
 import { CABLE_VARIANTS, FACES, LABELS, createCableAtlas, createColormap, createFaceAtlas, createFloorTexture, createLabelAtlas, createRackMap, createRoofAtlas, createTextTexture, fillRackMap } from './textures'
@@ -52,7 +53,7 @@ const FRAG_HEAD = /* glsl */ `
   uniform sampler2D uFaces, uCables, uRack, uMap;
   uniform float uMode, uMin, uMax, uRear, uTime, uDrawer;
   varying vec2 vFace;
-  varying float vRack, vAlert;
+  varying float vRack, vAlert, vDead;
   vec4 cellAt(float u) {
     return texelFetch(uRack, ivec2(int(vRack + 0.5), int(clamp(u, 0.0, ${RACK_U - 1}.0))), 0);
   }
@@ -66,8 +67,11 @@ const FRAG_COLOR = /* glsl */ `
   vec2 faceUv = vec2((cell.g + clamp(fx, 0.004, 0.996)) / ${FACES.cols}.0, (cell.b + fract(u)) / ${FACES.maxU}.0);
   vec3 base = textureGrad(uFaces, faceUv, dFdx(vFace) * fs, dFdy(vFace) * fs).rgb;
   if (fx < 0.0 || fx > 1.0) base = vec3(0.0086, 0.0097, 0.0116);
-  // LED는 랙마다 다른 박자로 깜박인다
-  float led = smoothstep(0.35, 0.7, max(base.g, base.r) - base.b);
+  // LED는 랙마다 다른 박자로 깜박인다. 전원이 끊긴 랙은 모두 꺼진다.
+  float ledMask = smoothstep(0.35, 0.7, max(base.g, base.r) - base.b);
+  // 전원이 끊긴 랙은 LED 자리를 꺼진 검은 점으로 바꾼다
+  base = mix(base, vec3(0.008), ledMask * vDead);
+  float led = ledMask * (1.0 - vDead);
   float beat = fract(sin(dot(vec3(floor(faceUv * 260.0), vRack), vec3(12.99, 78.23, 37.7))) * 43758.5);
   led *= 0.35 + 0.65 * step(0.35, fract(uTime * (0.4 + beat * 1.7) + beat));
   float variant = floor(mod(vRack + 0.5, ${CABLE_VARIANTS}.0));
@@ -93,6 +97,8 @@ const FRAG_COLOR = /* glsl */ `
   // 실사에서는 장비가 검은 랙에 묻히지 않도록 푸른 기를 더해 밝힌다
   vec3 lit = uMode < 0.5 ? base * vec3(3.0, 3.5, 4.0) : base * 1.6;
   diffuseColor.rgb = min(lit, vec3(0.85)) * (1.0 - on);
+  // 전원이 끊긴 랙은 장비가 어둡게 죽고 붉게 물든다
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.03, 0.02) + base * 0.4, vDead);
 `
 
 interface FaceTextures {
@@ -112,12 +118,16 @@ function useFaceMaterial(tex: FaceTextures, rear: boolean, look: Look, drawer = 
     mat.onBeforeCompile = (s) => {
       Object.assign(s.uniforms, uniforms)
       s.vertexShader = s.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float aRack, aAlert;\nvarying vec2 vFace;\nvarying float vRack, vAlert;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFace = uv; vRack = aRack; vAlert = aAlert;')
+        .replace('#include <common>', '#include <common>\nattribute float aRack, aAlert, aDead;\nvarying vec2 vFace;\nvarying float vRack, vAlert, vDead;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFace = uv; vRack = aRack; vAlert = aAlert; vDead = aDead;')
       s.fragmentShader = s.fragmentShader
         .replace('#include <common>', `#include <common>\n${FRAG_HEAD}`)
         .replace('#include <color_fragment>', FRAG_COLOR)
-        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += thermal * on + base * led * (1.0 - on) * 1.5 + (uMode < 0.5 ? lit * 0.16 : vec3(0.0));')
+        .replace(
+          '#include <emissivemap_fragment>',
+          // 전원이 끊긴 랙은 불빛 대신 천천히 맥동하는 붉은 빛만 낸다
+          'vec3 glow = thermal * on + base * led * (1.0 - on) * 1.5 + (uMode < 0.5 ? lit * 0.16 : vec3(0.0));\ntotalEmissiveRadiance += mix(glow, vec3(0.5, 0.02, 0.01) * (0.55 + 0.45 * sin(uTime * 2.4)), vDead);',
+        )
     }
     mat.customProgramCacheKey = () => 'rack-face'
     return { mat, uniforms }
@@ -130,15 +140,21 @@ function useFaceMaterial(tex: FaceTextures, rear: boolean, look: Look, drawer = 
   return mat
 }
 
-function RackFaces({ hall, rear, look, tex }: { hall: number; rear: boolean; look: Look; tex: FaceTextures }) {
+function RackFaces({ hall, rear, look, tex, dead }: { hall: number; rear: boolean; look: Look; tex: FaceTextures; dead: Uint8Array }) {
   const ref = useRef<THREE.InstancedMesh>(null)
   const alert = useMemo(() => new THREE.InstancedBufferAttribute(new Float32Array(NR), 1), [])
+  const off = useMemo(() => new THREE.InstancedBufferAttribute(new Float32Array(NR), 1), [])
   const geo = useMemo(() => {
     const g = new THREE.PlaneGeometry(DX - 0.06, RACK_H - 0.1)
     g.setAttribute('aRack', new THREE.InstancedBufferAttribute(Float32Array.from({ length: NR }, (_, i) => i), 1))
     g.setAttribute('aAlert', alert)
+    g.setAttribute('aDead', off)
     return g
-  }, [alert])
+  }, [alert, off])
+  useEffect(() => {
+    for (let r = 0; r < NR; r++) off.array[r] = dead[r]
+    off.needsUpdate = true
+  }, [dead, off])
   const mat = useFaceMaterial(tex, rear, look)
   useLayoutEffect(() => {
     const m = new THREE.Object3D()
@@ -357,10 +373,33 @@ function RackBodies({ hall, selected, rear, inside, onPick, onDevice }: {
 }
 
 const stripGeometry = once(() => new THREE.BoxGeometry(0.014, RACK_H - 0.3, 0.008))
+const STRIP_OFF = new THREE.Color('#1a1c1f')
 const STRIP = { good: new THREE.Color('#2f8dff'), warning: new THREE.Color('#ffb020'), critical: new THREE.Color('#ff3b3b') }
 
+/** 전원이 끊긴 랙 지붕 위의 붉은 경고판. 천천히 맥동해 멀리서도 눈에 띈다. */
+function DeadTops({ dead }: { dead: Uint8Array }) {
+  const ref = useRef<THREE.InstancedMesh>(null)
+  const mat = useMemo(() => cuttable(new THREE.MeshBasicMaterial({ color: '#ff2a1f', transparent: true, opacity: 0.85, toneMapped: false })), [])
+  const geo = useMemo(() => new THREE.BoxGeometry(DX - 0.05, 0.025, 2 * DZ - 0.1), [])
+  useLayoutEffect(() => {
+    if (!ref.current) return
+    const m = new THREE.Matrix4()
+    for (const r of RACKS) {
+      m.makeTranslation((r.x + 0.5) * DX, RACK_H + 0.13 + 0.014, mid(r.row.z))
+      if (!dead[r.index]) m.makeScale(0, 0, 0)
+      ref.current.setMatrixAt(r.index, m)
+    }
+    ref.current.instanceMatrix.needsUpdate = true
+  }, [dead])
+  useFrame(({ clock }) => {
+    mat.opacity = 0.55 + 0.4 * (0.5 + 0.5 * Math.sin(clock.elapsedTime * 2.4))
+  })
+  if (!dead.some((d) => d)) return null
+  return <instancedMesh ref={ref} args={[geo, mat, NR]} frustumCulled={false} raycast={() => null} />
+}
+
 /** 문틀의 세로 표시등. 흡기온도가 정상이면 파랑, 권장 상한을 넘으면 노랑, 허용 상한을 넘으면 빨강 */
-function RackStrips({ hall, open }: { hall: number; open: number }) {
+function RackStrips({ hall, open, dead }: { hall: number; open: number; dead: Uint8Array }) {
   const ref = useRef<THREE.InstancedMesh>(null)
   const rackMax = useApp((s) => s.halls[hall].snap.rackMax)
   const mat = useMemo(() => cuttable(new THREE.MeshBasicMaterial({ toneMapped: false })), [])
@@ -376,9 +415,10 @@ function RackStrips({ hall, open }: { hall: number; open: number }) {
     ref.current!.instanceMatrix.needsUpdate = true
   }, [open])
   useLayoutEffect(() => {
-    for (const r of RACKS) ref.current!.setColorAt(r.index, STRIP[inletStatus(rackMax[r.index])])
+    // 전원이 끊긴 랙은 표시등도 꺼진다
+    for (const r of RACKS) ref.current!.setColorAt(r.index, dead[r.index] ? STRIP_OFF : STRIP[inletStatus(rackMax[r.index])])
     ref.current!.instanceColor!.needsUpdate = true
-  }, [rackMax])
+  }, [rackMax, dead])
   return <instancedMesh ref={ref} args={[stripGeometry(), mat, NR]} dispose={null} frustumCulled={false} raycast={() => null} />
 }
 
@@ -565,7 +605,8 @@ const plenumParts = once(() => {
   return b.build()
 })
 
-function Floor({ clear }: { clear: boolean }) {
+/** see: 분전반 전원선처럼 이중마루 밑을 또렷이 보여줄 때 바닥을 더 투명하게 한다 */
+function Floor({ clear, see = false }: { clear: boolean; see?: boolean }) {
   const { floor, perf } = useMemo(() => {
     const f = createFloorTexture(false)
     f.repeat.set(NX, NZ)
@@ -586,11 +627,11 @@ function Floor({ clear }: { clear: boolean }) {
     <>
       <mesh rotation-x={-Math.PI / 2} position={[ROOM.w / 2, 0, ROOM.d / 2]} receiveShadow raycast={() => null}>
         <planeGeometry args={[ROOM.w, ROOM.d]} />
-        <meshStandardMaterial key={String(clear)} onBeforeCompile={reflective} map={floor} roughness={0.32} metalness={0.02} transparent={clear} opacity={clear ? 0.3 : 1} depthWrite={!clear} />
+        <meshStandardMaterial key={`${clear}${see}`} onBeforeCompile={reflective} map={floor} roughness={0.32} metalness={0.02} transparent={clear} opacity={see ? 0.1 : clear ? 0.3 : 1} depthWrite={!clear} />
       </mesh>
       <instancedMesh ref={tiles} args={[undefined, undefined, TILES.length]} frustumCulled={false} receiveShadow raycast={() => null}>
         <planeGeometry args={[DX - 0.01, DZ - 0.01]} />
-        <meshStandardMaterial key={String(clear)} onBeforeCompile={reflective} map={perf} roughness={0.4} metalness={0.4} transparent={clear} opacity={clear ? 0.45 : 1} depthWrite={!clear} />
+        <meshStandardMaterial key={`${clear}${see}`} onBeforeCompile={reflective} map={perf} roughness={0.4} metalness={0.4} transparent={clear} opacity={see ? 0.16 : clear ? 0.45 : 1} depthWrite={!clear} />
       </instancedMesh>
       {clear && <Batched built={plenumParts()} cast={false} />}
     </>
@@ -714,7 +755,7 @@ function Added({ hall, except }: { hall: number; except: string | null }) {
   })
 }
 
-export function Hall({ hall, place, focus, device, layers, cracs, onPick, onDevice, onCrac }: {
+export function Hall({ hall, place, focus, device, layers, cracs, board, onPick, onDevice, onCrac, onBoard }: {
   hall: number
   place: Place
   /** 고른 랙을 가운데 두고 보는 중. 그 랙의 문을 연다. */
@@ -727,37 +768,46 @@ export function Hall({ hall, place, focus, device, layers, cracs, onPick, onDevi
   onPick(hall: number, rack: number): void
   onDevice(id: string): void
   onCrac(hall: number, crac: number): void
+  /** 문을 연 분전반, 없으면 -1 */
+  board: number
+  onBoard(hall: number, panel: number): void
 }) {
   const inside = isInside(place)
   const snap = useApp((s) => s.halls[hall].snap)
   const tex = useMemo(() => ({ ...assets(), rack: createRackMap() }), [])
   const labelMaterial = useMemo(() => cuttable(new THREE.MeshBasicMaterial({ map: tex.labels })), [tex])
   const open = useApp((s) => (focus && s.hall === hall ? s.rack : -1))
+  /** 분기 차단기가 내려가 전원이 끊긴 랙(1) */
+  const off = useBreakers((s) => s.off)
+  const dead = useMemo(() => Uint8Array.from({ length: NR }, (_, r) => (rackDead(off, hall, r) ? 1 : 0)), [off, hall])
   const pulled = device && snap.layout.devices.some((d) => d.id === device && d.rack === open) ? device : null
   useEffect(() => {
     fillRackMap(tex.rack, snap.layout, snap.deviceT, (r, u) => snap.inletT[r * RACK_LEVELS + Math.floor((u * RACK_LEVELS) / RACK_U)])
   }, [snap, tex])
   return (
     <group position={toWorld(hall, [0, 0, 0])} rotation-y={HALL_TURN}>
-      <Floor clear={layers.underfloor} />
+      {/* 분전반을 열면 랙까지 가는 전원선이 보이도록 이중마루를 투시한다 */}
+      <Floor clear={layers.underfloor || board >= 0} see={board >= 0} />
       {inside && hall % HALLS_PER_AREA === 0 && <Shell />}
       <RackBodies hall={hall} selected={open} rear={place === 'hot'} inside={inside} onPick={onPick} onDevice={onDevice} />
       <Drawers hall={hall} id={pulled} rear={place === 'hot'} look={layers.look} tex={tex} onDevice={onDevice} />
       <RackDoors rear={false} open={place === 'hot' ? -1 : open} />
       <RackDoors rear open={place === 'hot' ? open : -1} />
-      <RackFaces hall={hall} rear={false} look={layers.look} tex={tex} />
-      <RackFaces hall={hall} rear look={layers.look} tex={tex} />
+      <RackFaces hall={hall} rear={false} look={layers.look} tex={tex} dead={dead} />
+      <RackFaces hall={hall} rear look={layers.look} tex={tex} dead={dead} />
       <mesh geometry={labelGeometry()} dispose={null} raycast={() => null}>
         <primitive object={labelMaterial} attach="material" />
       </mesh>
       <mesh geometry={roofGeometry()} material={roofMaterial()} dispose={null} raycast={() => null} />
-      {layers.look === 'real' && <RackStrips hall={hall} open={place === 'hot' ? -1 : open} />}
+      {layers.look === 'real' && <RackStrips hall={hall} open={place === 'hot' ? -1 : open} dead={dead} />}
       {layers.look === 'real' && place === 'hall' && !focus && <Batched built={partitions()} cast={false} />}
       <Added hall={hall} except={pulled} />
       <Batched built={fixtures()} />
+      <DeadTops dead={dead} />
       {layers.overhead && <Batched built={overhead()} />}
       {inside && <Batched built={ceiling()} cast={false} />}
       <Cracs hall={hall} selected={cracs} onPick={onCrac} />
+      <Panels hall={hall} open={board} onPick={onBoard} />
       {/* 랙을 정면에서 볼 때는 밀폐문 기둥이 열 끝의 랙을 가린다 */}
       {snap.controls.containment && !(focus && place === 'hall') && <Batched built={containment()} cast={false} />}
       {/* 랙을 정면에서 볼 때는 공기의 열이 장비를 뿌옇게 가린다 */}

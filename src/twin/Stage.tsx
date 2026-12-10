@@ -10,7 +10,11 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js'
 import { DZ, ROOM, ROWS } from '../model/layout'
 import { useApp } from '../store'
-import { setCutaway } from './cutaway'
+import { CUT_TOP, cutActive, raiseCutaway, setCutaway } from './cutaway'
+
+/** 잘라낸 랙을 다시 보여주기 전에 카메라 이동(1.3초)을 기다리는 시간과, 바닥부터 다 차오르는 데 걸리는 시간(초) */
+const REVEAL_WAIT = 1.3
+const REVEAL_TIME = 1.6
 import { HALL_TURN, isInside, poseFor, rackPose, toLocal, toWorld, type Angle, type Place, type Pose } from './world'
 
 export interface CameraHandle {
@@ -18,12 +22,14 @@ export interface CameraHandle {
   look(to: Pose): void
 }
 
-export function CameraRig({ place, angle, nonce, focus, ref }: {
+export function CameraRig({ place, angle, nonce, focus, pose, ref }: {
   place: Place
   angle: Angle
   nonce: number
   /** 고른 랙을 가운데 두고 본다 */
   focus: boolean
+  /** 정해 둔 시점(문을 연 분전반 등). 있으면 장소·방향보다 앞선다. */
+  pose?: Pose | null
   ref: Ref<CameraHandle>
 }) {
   const hall = useApp((s) => s.hall)
@@ -42,18 +48,33 @@ export function CameraRig({ place, angle, nonce, focus, ref }: {
     first.current = false
   }
   useEffect(() => {
-    const to = focus ? rackPose(place, hall, rack) : poseFor(place, angle, hall, useApp.getState().rack)
+    // 시점 이동은 이 한 곳에서 정한다. 3D 장면은 화면과 따로 반영되므로 바깥에서 옮기면 이 이동에 덮인다.
+    const to = pose ? { ...pose } : focus ? rackPose(place, hall, rack) : poseFor(place, angle, hall, useApp.getState().rack)
     // 세로로 긴 화면에서도 좌우가 잘리지 않게 물러난다
     if (!inside && aspect < 1.5) to.p = to.p.map((v, i) => to.t[i] + ((v - to.t[i]) * 1.5) / aspect) as Pose['p']
     start(to)
     // 창 크기를 바꿀 때마다 시점이 되돌아가지 않도록 aspect는 넣지 않는다
     // focus와 rack이 바뀐 것만으로는 옮기지 않는다. 옮길 때는 nonce를 올린다.
-  }, [place, angle, nonce, hall, camera])
+  }, [place, angle, nonce, hall, camera, pose])
+  /**
+   * 잘라낸 앞줄을 다시 보여주는 진행(초). 음수면 아직 기다리는 중이다.
+   * 랙을 보다가 홀 안의 다른 곳(분전반 등)으로 옮길 때 잘린 랙이 한꺼번에 나타나 이동하는 카메라를 가리지 않도록,
+   * 카메라가 도착할 때까지 기다렸다가 바닥에서부터 천천히 차오르게 한다.
+   */
+  const reveal = useRef<number | null>(null)
   useEffect(() => {
     gl.localClippingEnabled = true
-    setCutaway(focus && place === 'hall' ? { hall, rack } : null)
-    return () => setCutaway(null)
+    if (focus && place === 'hall') {
+      reveal.current = null
+      setCutaway({ hall, rack })
+    } else if (place === 'hall' && cutActive() && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      reveal.current = -REVEAL_WAIT
+    } else {
+      reveal.current = null
+      setCutaway(null)
+    }
   }, [gl, focus, place, hall, rack])
+  useEffect(() => () => setCutaway(null), [])
   useImperativeHandle(ref, () => ({
     look: start,
     zoom(k) {
@@ -69,6 +90,11 @@ export function CameraRig({ place, angle, nonce, focus, ref }: {
     if (Math.abs(near - camera.near) > camera.near * 0.2) {
       camera.near = near
       camera.updateProjectionMatrix()
+    }
+    if (reveal.current !== null) {
+      reveal.current += dt
+      if (reveal.current > 0) raiseCutaway((reveal.current / REVEAL_TIME) * CUT_TOP)
+      if (!cutActive()) reveal.current = null
     }
     const m = move.current
     if (!m) return

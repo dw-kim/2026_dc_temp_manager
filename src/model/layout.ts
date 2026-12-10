@@ -47,7 +47,7 @@ export const sameSpot = (hall: number, level: number) => hallsOn(level)[hall % H
 export const DX = 0.6
 export const DY = 0.42
 export const DZ = 0.6
-export const NX = 34
+export const NX = 36
 export const NY = 8
 export const NZ = 44
 export const N = NX * NY * NZ
@@ -55,9 +55,12 @@ export const ROOM = { w: NX * DX, h: NY * DY, d: NZ * DZ }
 
 /** 랙 높이(격자 칸). 2.1m = 42U급 */
 export const RACK_LEVELS = 5
-/** 한 열은 가운데 횡단 통로를 사이에 둔 두 블록이다 */
+/**
+ * 한 열은 가운데 횡단 통로를 사이에 둔 두 블록이다.
+ * 통로(4칸, 2.4m)는 앞 블록 끝 랙부터 간격 1칸, 분전반 1칸, 지나다니는 길 2칸 순이다.
+ */
 export const BLOCK = 12
-export const BLOCK_X0 = [4, 18]
+export const BLOCK_X0 = [4, 20]
 export const RACKS_PER_ROW = BLOCK * BLOCK_X0.length
 /** 열 안의 순번(0부터) → 격자 x */
 export const rackX = (i: number) => BLOCK_X0[Math.floor(i / BLOCK)] + (i % BLOCK)
@@ -138,6 +141,20 @@ export interface TileDef {
 export const TILES: TileDef[] = COLD_AISLES.flatMap((a) =>
   a.zs.flatMap((z) => Array.from({ length: RACKS_PER_ROW }, (_, i) => ({ x: rackX(i), z }))),
 )
+
+/** 분전반. 열마다 횡단 통로에 1대씩, 앞 블록 끝 랙과 한 칸(0.6m) 띄워 선다. */
+export interface PanelDef {
+  index: number
+  id: string
+  row: RowDef
+  /** 차지하는 격자 x (한 칸) */
+  x: number
+}
+/** 분전반 크기(m): 폭(열 깊이 방향), 깊이(열 방향), 높이 */
+export const PANEL_SIZE = { w: 0.6, d: 0.4, h: 2.0 }
+/** 분전반 한 대가 내는 열(kW). 차단기·부스바 손실 */
+export const PANEL_KW = 0.5
+export const PANELS: PanelDef[] = ROWS.map((row) => ({ index: row.index, id: `분전반 ${row.id}`, row, x: BLOCK_X0[0] + BLOCK + 1 }))
 
 /** ASHRAE TC9.9 기준 흡기 온습도 범위 */
 export const LIMITS = {
