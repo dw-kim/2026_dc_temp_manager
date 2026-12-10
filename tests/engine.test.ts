@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { CRACS, HALLS, N, NX, NY, RACKS, RACK_LEVELS, TILES, idx } from '../src/model/layout'
 import { checkFit, defaultLayout, freeSlots } from '../src/model/equipment'
-import { ThermalEngine, relativeHumidity, solid } from '../src/sim/engine'
+import { PANEL_HEAT, ThermalEngine, relativeHumidity, solid } from '../src/sim/engine'
 
 const max = (a: ArrayLike<number>) => Math.max(...Array.from(a))
 const steady = (edit?: (e: ThermalEngine) => void) => {
@@ -12,11 +12,11 @@ const steady = (edit?: (e: ThermalEngine) => void) => {
 }
 
 describe('열 해석 엔진', () => {
-  it('정상상태에서 CRAC 제거 열량 = IT 발열량', () => {
+  it('정상상태에서 CRAC 제거 열량 = IT 발열량 + 분전반 발열량', () => {
     for (const containment of [false, true]) {
       const e = steady((x) => (x.s.controls.containment = containment))
       const removed = CRACS.reduce((a, _, c) => a + e.cracHeat(c), 0)
-      expect(Math.abs(removed / e.energy().it - 1)).toBeLessThan(0.01)
+      expect(Math.abs(removed / (e.energy().it + PANEL_HEAT) - 1)).toBeLessThan(0.01)
     }
   })
 

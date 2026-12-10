@@ -9,7 +9,7 @@
  * 부력과 운동량(제트)은 풀지 않으므로 설계 검증용 CFD를 대체하지 않는다.
  */
 import {
-  BLOCK, BLOCK_X0, COLD_AISLES, CRACS, DX, DY, DZ, HALLS, LIMITS, N, NR, NX, NY, NZ, RACKS,
+  BLOCK, BLOCK_X0, COLD_AISLES, CRACS, PANELS, PANEL_KW, DX, DY, DZ, HALLS, LIMITS, N, NR, NX, NY, NZ, RACKS,
   RACK_LEVELS, TILES, idx,
 } from '../model/layout'
 import type { HallProfile } from '../model/layout'
@@ -111,6 +111,12 @@ for (const r of RACKS)
 for (const c of CRACS)
   for (let y = 0; y < RACK_LEVELS; y++)
     for (let a = 0; a < 2; a++) for (let b = 0; b < 2; b++) solid[idx(c.x + a, y, c.z + b)] = 1
+for (const p of PANELS)
+  for (let y = 0; y < RACK_LEVELS; y++) for (let d = 0; d < 2; d++) solid[idx(p.x, y, p.row.z + d)] = 1
+/** 분전반 발열이 들어가는 칸: 앞면(횡단 통로 쪽)에 닿은 공기 */
+const panelCells = PANELS.flatMap((p) => Array.from({ length: RACK_LEVELS * 2 }, (_, k) => idx(p.x + 1, k >> 1, p.row.z + (k & 1))))
+/** 분전반 전체 발열(kW) */
+export const PANEL_HEAT = PANELS.length * PANEL_KW
 
 const inletCell = new Int32Array(NR * RACK_LEVELS)
 const outletCell = new Int32Array(NR * RACK_LEVELS)
@@ -532,6 +538,7 @@ export class ThermalEngine {
     let delta = 0
     for (let sweep = 0; sweep < sweeps; sweep++) {
       this.srcHeat.fill(0)
+      for (const i of panelCells) srcHeat[i] += PANEL_HEAT / RHO_CP / panelCells.length
       // 서버: 흡기 → 배기
       for (let i = 0, n = this.spans.length; i < n; i++) {
         const q = this.serverQ[i]

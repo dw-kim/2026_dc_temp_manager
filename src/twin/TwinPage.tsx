@@ -1,8 +1,8 @@
 import { Canvas } from '@react-three/fiber'
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import * as THREE from 'three'
 import { CATALOG, rackKw, uLabel } from '../model/equipment'
-import { AREAS, CRACS, HALLS, HALL_LEVELS, LIMITS, NX, NY, RACKS, hallsIn, hallsOn, sameSpot, sameSpotIn } from '../model/layout'
+import { AREAS, CRACS, HALLS, HALL_LEVELS, LIMITS, NX, NY, PANELS, RACKS, RACKS_PER_ROW, hallsIn, hallsOn, sameSpot, sameSpotIn } from '../model/layout'
 import { useSensors } from '../sensors'
 import { hottestRack, useApp, useHall } from '../store'
 import { EQUIP, inletStatus } from '../ui/format'
@@ -10,10 +10,12 @@ import { RackElevation } from '../ui/maps'
 import { Legend, Segmented, StatusIcon } from '../ui/parts'
 import { overCount, siteTotals } from '../ui/SitePage'
 import { usePace } from './Airflow'
+import { Fps, FrameCounter } from './Fps'
 import { Building } from './Building'
 import { Campus } from './Campus'
 import { useAdded } from './added'
 import { Hall, type Layers } from './Hall'
+import { breakerOff, feedPose, panelPose, rackDead, useBreakers } from './Panels'
 import { AlarmBoard, Search } from './Board'
 import { FloorMirror, Haze } from './Mirror'
 import type { Hit } from './search'
@@ -29,7 +31,7 @@ const THERMAL = { airflow: true, heat: true, underfloor: true, look: 'thermal' }
 const HAZE = '#a9bac8'
 
 /** 오른쪽 패널 탭. main은 홀 안에서는 항온항습기, 층에서는 전산홀 목록이다. */
-type Panel = 'halls' | 'crac' | 'sensor' | 'rack'
+type Panel = 'halls' | 'crac' | 'sensor' | 'rack' | 'board'
 
 export default function TwinPage() {
   const hall = useApp((s) => s.hall)
@@ -50,6 +52,8 @@ export default function TwinPage() {
   /** 홀에 들어오기 전에 보던 범위. 홀 목록으로 돌아갈 때 쓴다. */
   const [from, setFrom] = useState<Place>('area')
   const [adding, setAdding] = useState(false)
+  /** 문을 연 분전반 */
+  const [board, setBoard] = useState<{ hall: number; panel: number } | null>(null)
   const tagLayer = useRef<HTMLDivElement>(null)
   const cam = useRef<CameraHandle>(null)
 
@@ -92,6 +96,7 @@ export default function TwinPage() {
     if (enter !== inHall) setPanel((t) => (enter ? (t === 'halls' ? 'crac' : t) : t === 'sensor' ? t : 'halls'))
     setFocus(onRack)
     setDevice(null)
+    setBoard(null)
     if (p === 'site' || serviceAt(p)) setAdding(false)
     setAngle(real && p === 'hall' ? 'near' : 'iso')
     setNonce((n) => n + 1)
@@ -121,10 +126,18 @@ export default function TwinPage() {
     else {
       useApp.getState().selectRack(rack)
       setDevice(null)
+      setBoard(null)
       setPanel('rack')
       setFocus(true)
       setNonce(nonce + 1)
     }
+  }
+  const pickBoard = (h: number, i: number) => {
+    // 열어 둔 분전반을 다시 누르면 문을 닫고 원래 시점으로 돌아간다
+    if (board?.hall === h && board.panel === i) return go(place)
+    if (!inHall || h !== hall || focus) openHall(h, 'hall')
+    setPanel('board')
+    setBoard({ hall: h, panel: i })
   }
   const pickDevice = (id: string) => {
     setDevice((cur) => (cur === id ? null : id))
@@ -139,6 +152,8 @@ export default function TwinPage() {
     setSide(sideOf(crac))
     setCracs({ hall: h, list: [crac] })
   }
+  /** 문을 연 분전반을 정면에서 보는 시점 */
+  const boardPose = useMemo(() => (board ? panelPose(board.hall, board.panel) : null), [board])
   const backToList = () => {
     go(from)
     setPanel(tab === 'crac' ? 'crac' : 'halls')
@@ -164,7 +179,7 @@ export default function TwinPage() {
         >
           <color attach="background" args={[hazy ? HAZE : '#d3dbe2']} />
           {hazy && <Haze color={HAZE} />}
-          {inHall && !shown.underfloor && <FloorMirror />}
+          {inHall && !shown.underfloor && !board && <FloorMirror />}
           <Lights place={place} />
           {!inside && (
             <>
@@ -174,7 +189,7 @@ export default function TwinPage() {
             </>
           )}
           {halls.map((h) => (
-            <Hall key={h} hall={h} place={place} focus={focus} device={device} onDevice={pickDevice} layers={!active.includes(h) ? { ...shown, airflow: false, heat: false, slice: 'none' } : shown} cracs={h === hall ? picked : []} onPick={pick} onCrac={pickCrac} />
+            <Hall key={h} hall={h} place={place} focus={focus} device={device} onDevice={pickDevice} layers={!active.includes(h) ? { ...shown, airflow: false, heat: false, slice: 'none' } : shown} cracs={h === hall ? picked : []} board={board?.hall === h ? board.panel : -1} onPick={pick} onCrac={pickCrac} onBoard={pickBoard} />
           ))}
           <TagLayer value={tagLayer}>
             {place === 'site' && <SiteTags onFloor={openFloor} />}
@@ -186,9 +201,11 @@ export default function TwinPage() {
             {inHall && !adding && <AddedTags hall={hall} focus={focus} />}
             {halls.length > 0 && <Sensors halls={active} inside={inside} adding={adding} onDone={() => setAdding(false)} />}
           </TagLayer>
-          <CameraRig ref={cam} place={place} angle={angle} nonce={nonce} focus={focus} />
+          <CameraRig ref={cam} place={place} angle={angle} nonce={nonce} focus={focus} pose={boardPose} />
           <Effects place={place} />
+          <FrameCounter />
         </Canvas>
+        <Fps />
 
         <Title place={place} />
         {!service && <Search onGo={find} />}
@@ -262,6 +279,7 @@ export default function TwinPage() {
               onChange={(a) => {
                 setAngle(a)
                 setFocus(false)
+                setBoard(null)
                 setNonce(nonce + 1)
               }}
               options={[...(place === 'hall' ? [['near', '근접'] as [Angle, string]] : []), ['iso', '입체'], ['top', '위'], ['front', '정면'], ['side', '측면']]}
@@ -298,7 +316,7 @@ export default function TwinPage() {
           <div className="tabs">
             <Segmented<Panel>
               label="패널" value={tab} onChange={setPanel}
-              options={[['halls', '전산홀'], ['crac', '항온항습기'], ['sensor', '온습도계'], ['rack', '랙']]}
+              options={[['halls', '전산홀'], ['crac', '항온항습기'], ['sensor', '온습도계'], ['rack', '랙'], ['board', '분전반']]}
             />
           </div>
         )}
@@ -331,6 +349,14 @@ export default function TwinPage() {
           </>
         )}
         {tab === 'rack' && focus && <RackPanel inside={inside} device={device} onDevice={pickDevice} onGo={() => go(place === 'hot' ? 'hot' : 'aisle', true)} />}
+        {tab === 'board' && (board ? (
+          <BoardPanel hall={board.hall} panel={board.panel} onRack={(rack) => openHall(board.hall, 'hall', rack)} onLook={(feeds) => cam.current?.look((feeds ? feedPose : panelPose)(board.hall, board.panel))} />
+        ) : (
+          <>
+            <p className="muted">고른 분전반이 없습니다. 3D에서 랙 열 사이 횡단 통로의 분전반을 누르면 문을 열고 랙별 분기 차단기를 보여줍니다.</p>
+            {inHall && <div className="actions"><button onClick={() => pickBoard(hall, 0)}>첫 번째 분전반 열기</button></div>}
+          </>
+        ))}
         {tab === 'halls' && (place === 'site' ? (
           <FloorList onOpen={openFloor} />
         ) : service ? (
@@ -520,6 +546,7 @@ function RackPanel({ inside, device, onDevice, onGo }: { inside: boolean; device
   const rack = useApp((s) => s.rack)
   const setTab = useApp((s) => s.setTab)
   const added = useAdded(hall).filter((d) => d.rack === rack)
+  const dead = useBreakers((s) => rackDead(s.off, hall, rack))
   const at = snap.layout.devices.findIndex((d) => d.id === device && d.rack === rack)
   const cur = at < 0 ? null : snap.layout.devices[at]
   return (
@@ -531,6 +558,7 @@ function RackPanel({ inside, device, onDevice, onGo }: { inside: boolean; device
           <dd><StatusIcon s={inletStatus(snap.rackMax[rack])} /> {snap.rackMax[rack].toFixed(1)}°C</dd>
           <dt>전력</dt>
           <dd>{snap.rackKw[rack].toFixed(1)}kW (정격 {rackKw(snap.layout, rack).toFixed(1)}kW)</dd>
+          {dead && <><dt>전원</dt><dd className="off"><StatusIcon s="critical" /> 분전반 차단기 내려감</dd></>}
         </dl>
       </div>
       <div className="actions">
@@ -541,6 +569,67 @@ function RackPanel({ inside, device, onDevice, onGo }: { inside: boolean; device
       <RackElevation layout={snap.layout} rack={rack} deviceT={snap.deviceT} selected={added.map((d) => d.id)} pulled={cur?.id ?? null} onSelect={(d) => onDevice(d.id)} />
       {cur && <p><b>{cur.id} {CATALOG[cur.type].name}</b><br />{uLabel(cur.u, CATALOG[cur.type].u)}, {snap.deviceT[at].toFixed(1)}°C, 정격 {CATALOG[cur.type].kw}kW</p>}
       <p className="muted">장비를 누르면 앞으로 나오고, 한 번 더 누르면 들어갑니다. 3D에서 이 랙의 빈 자리를 누르면 문을 닫고 원래 시점으로 돌아갑니다.</p>
+    </>
+  )
+}
+
+/** 분기 차단기 정격(3상 380V). 랙 한 대에 하나씩 물린다. */
+const FEEDER_A = 32
+const MAIN_A = 400
+/** 3상 380V, 역률 0.95에서 kW → A */
+const amps = (kw: number) => (kw * 1000) / (Math.sqrt(3) * 380 * 0.95)
+
+/** 문을 연 분전반: 주차단기와 그 열 랙 24대의 분기 차단기 부하 */
+function BoardPanel({ hall, panel, onRack, onLook }: { hall: number; panel: number; onRack(rack: number): void; onLook(feeds: boolean): void }) {
+  const snap = useApp((s) => s.halls[hall].snap)
+  const p = PANELS[panel]
+  const racks = Array.from({ length: RACKS_PER_ROW }, (_, i) => p.row.index * RACKS_PER_ROW + i)
+  const off = useBreakers((s) => s.off)
+  const toggle = useBreakers((s) => s.toggle)
+  const isOff = (i: number) => breakerOff(off, hall, panel, i)
+  /** 끈 회로로는 전류가 흐르지 않는다 */
+  const kw = (i: number) => (isOff(i) ? 0 : snap.rackKw[racks[i]])
+  const total = racks.reduce((a, _, i) => a + kw(i), 0)
+  const offCount = racks.filter((_, i) => isOff(i)).length
+  const main = amps(total)
+  return (
+    <>
+      <h2>{HALLS[hall].id} {p.id}</h2>
+      <div className="facts">
+        <dl>
+          <dt>주차단기</dt>
+          <dd>4P {MAIN_A}A, 3상 380V</dd>
+          <dt>부하</dt>
+          <dd><StatusIcon s={main > MAIN_A * 0.8 ? 'warning' : 'good'} /> {total.toFixed(1)}kW, {main.toFixed(0)}A ({((main / MAIN_A) * 100).toFixed(0)}%)</dd>
+          <dt>분기</dt>
+          <dd>{racks.length}회로 × {FEEDER_A}A{offCount > 0 && <>, <b className="off">{offCount}회로 차단</b></>}</dd>
+        </dl>
+      </div>
+      <div className="actions">
+        <button onClick={() => onLook(false)}>분전반 속 보기</button>
+        <button onClick={() => onLook(true)}>랙까지 전원선 보기</button>
+      </div>
+      <p className="muted">전원선은 분전반 바닥에서 이중마루 밑으로 내려가 열복도 밑 트레이를 타고 각 랙 바닥으로 들어갑니다. 분전반을 연 동안은 이중마루를 투시합니다.</p>
+      <p className="muted">흰 차단기 24개가 랙 24대에 하나씩 물립니다. 앞 블록 {RACKS[racks[0]].id}~{RACKS[racks[racks.length / 2 - 1]].id} 쪽 두 줄은 앞 블록, 반대쪽 두 줄은 뒤 블록 {RACKS[racks[racks.length / 2]].id}~{RACKS[racks[racks.length - 1]].id}이고, 윗단일수록 분전반에 가까운 랙입니다. 3D에서 차단기를 누르거나 아래 표의 상태를 눌러 켜고 끌 수 있고, 끈 회로의 전원선은 빨갛게 바뀝니다. 랙을 누르면 그 랙으로 갑니다.</p>
+      <table className="breakers">
+        <thead><tr><th>회로</th><th>랙</th><th>상태</th><th>전력</th><th>전류</th><th>부하</th></tr></thead>
+        <tbody>
+          {racks.map((r, i) => {
+            const a = amps(kw(i))
+            const load = a / FEEDER_A
+            return (
+              <tr key={r} className={isOff(i) ? 'off' : undefined}>
+                <td>{String(i + 1).padStart(2, '0')}</td>
+                <td><button className="link" onClick={() => onRack(r)}>{RACKS[r].id}</button></td>
+                <td><button className="link state" aria-pressed={!isOff(i)} aria-label={`${RACKS[r].id} 차단기 ${isOff(i) ? '켜기' : '끄기'}`} onClick={() => toggle(hall, panel, i)}>{isOff(i) ? '꺼짐' : '켜짐'}</button></td>
+                <td>{kw(i).toFixed(1)}kW</td>
+                <td>{a.toFixed(1)}A</td>
+                <td><i className="load" data-level={load > 0.8 ? 'high' : load > 0.6 ? 'mid' : 'ok'} style={{ '--v': Math.min(load, 1) } as CSSProperties} />{(load * 100).toFixed(0)}%</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
     </>
   )
 }

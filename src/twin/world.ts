@@ -23,7 +23,8 @@ export const levelName = (level: number) => (level > 0 ? `${level}층` : `지하
 export const AREA_L = HALLS_PER_AREA * ROOM.d
 export const HALL_X = Array.from({ length: HALLS_PER_AREA }, (_, i) => -AREA_L / 2 + i * ROOM.d)
 /** 방의 앞뒤 끝. 구역 중심 기준 */
-export const ROOM_Z = [-14.2, -14.2 + ROOM.w]
+// 홀이 넓어진 만큼 앞(출입문 쪽)·뒤 복도에 나눠 줄인다
+export const ROOM_Z = [-14.8, -14.8 + ROOM.w]
 export const AREA_Z = [ZONE.z1, ZONE.z0]
 export const hallLevel = (hall: number) => HALLS[hall].level
 export const HALL_TURN = Math.PI / 2

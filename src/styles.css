@@ -364,6 +364,9 @@ tr.sel td { background: var(--surface-2); }
 .twin .zoom button { border: 0; border-radius: 0; background: none; width: 36px; height: 36px; padding: 0; font-size: 18px; display: grid; place-items: center; }
 .twin .zoom button + button { border-top: 1px solid var(--line); }
 .twin .zoom button:hover { background: var(--surface-2); }
+.twin .fps { position: absolute; right: 16px; bottom: 132px; z-index: 6; pointer-events: none; padding: 3px 7px; border-radius: 5px; background: rgb(10 20 32 / 0.72); color: #9fe0a8; font: 600 11px/1.2 ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.twin .fps[data-level='mid'] { color: #ffd166; }
+.twin .fps[data-level='low'] { color: #ff7b72; }
 .twin .keybox { position: absolute; right: 64px; bottom: 16px; padding: 8px 12px; z-index: 6; font-size: 12px; color: var(--ink-2); }
 .twin .tag-layer { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
 .twin .lamps { list-style: none; display: flex; gap: 14px; }
@@ -645,3 +648,13 @@ button.best:disabled, span.best { border-color: transparent; background: none; c
 .chip { padding: 2px 8px; font-size: 12px; border: 1px solid var(--line-2); border-radius: 12px; background: none; color: var(--ink-2); line-height: 1.5; }
 .chip[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .chip.dim:not([aria-pressed='true']) { opacity: 0.45; }
+.twin .breakers { margin-top: 8px; }
+.twin .breakers th, .twin .breakers td { padding: 3px 4px; text-align: right; }
+.twin .breakers th:nth-child(-n+2), .twin .breakers td:nth-child(-n+2) { text-align: left; }
+.twin .breakers .load { display: inline-block; vertical-align: middle; width: 34px; height: 6px; margin-right: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--c, #3aa76d) calc(var(--v) * 100%), #0001 0); }
+.twin .breakers .load[data-level="mid"] { --c: #e0a020; }
+.twin .breakers .load[data-level="high"] { --c: #d64545; }
+.twin .breakers tr.off td { color: #d64545; }
+.twin .breakers .state { font-weight: 600; color: #2f9e5b; }
+.twin .breakers tr.off .state, .twin .facts .off { color: #d64545; }
+.twin .facts dd.off { color: #d64545; }
