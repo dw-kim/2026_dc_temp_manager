@@ -12,9 +12,9 @@ import { BLOCK, BLOCK_X0, DX, DZ, PANELS, PANEL_SIZE, RACKS_PER_ROW, rackX } fro
 import { useApp } from '../store'
 import { usePace } from './Airflow'
 import { Batch, Batched, once } from './batch'
-import { isCut } from './cutaway'
+import { isCut, panelHidden } from './cutaway'
 import { materials, type MatName } from './materials'
-import { PLENUM_H, toWorld, type Pose, type V3 } from './world'
+import { PLENUM_H, toLocal, toWorld, type Pose, type V3 } from './world'
 
 const { w: W, d: D, h: H } = PANEL_SIZE
 /** 함체 판 두께 */
@@ -40,7 +40,7 @@ const FLOOR_Y = 0.1 + T + 0.004
 export const panelAt = (i: number) => [(PANELS[i].x + 0.5) * DX, mid(PANELS[i].row.z)] as const
 /**
  * 분전반 안쪽 좌표(앞이 +x)를 홀 좌표로 돌리는 각도. 문은 그 열 랙의 앞면과 같은 쪽(냉복도)을 향하고,
- * 등은 전원선 트레이가 있는 열복도 쪽을 향한다.
+ * 전원선 트레이도 그 앞(냉복도) 이중마루 밑에 깐다.
  */
 const panelTurn = (i: number) => (-PANELS[i].row.facing * Math.PI) / 2
 /** 분전반 안쪽 좌표 → 홀 좌표 */
@@ -58,8 +58,52 @@ function toPanel(i: number, [hx, y, hz]: V3): V3 {
 }
 
 /** 분기 차단기 상태. 끈 회로만 `홀:분전반:회로` 키로 담는다. */
-export const useBreakers = create<{ off: Record<string, true>; toggle(hall: number, panel: number, k: number): void }>((set) => ({
+/** 열 전원을 끄고 켤 때 차단기 하나를 내리거나 올리는 간격(ms). 켤 때 돌입 전류가 한꺼번에 몰리지 않게 하나씩 넣는다. */
+const LINE_STEP_MS = 150
+/** 순서대로 끄고 켜는 중인 열(`홀:분전반`)의 다음 단계 타이머 */
+const lineTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+export const useBreakers = create<{
+  off: Record<string, true>
+  /** 순서대로 끄거나(off) 켜는(on) 중인 열. 키는 `홀:분전반` */
+  busy: Record<string, 'off' | 'on'>
+  toggle(hall: number, panel: number, k: number): void
+  /**
+   * 분전반 한 대(랙 한 열)의 분기 차단기를 1번 회로부터 하나씩 차례로 끄거나 켠다.
+   * 진행 중에 다시 부르면 그 자리에서 새 방향으로 이어 간다.
+   */
+  setLine(hall: number, panel: number, off: boolean): void
+}>((set, get) => ({
   off: {},
+  busy: {},
+  setLine: (hall, panel, cut) => {
+    const line = `${hall}:${panel}`
+    clearTimeout(lineTimers.get(line))
+    const finish = () => {
+      lineTimers.delete(line)
+      set(({ busy }) => {
+        const next = { ...busy }
+        delete next[line]
+        return { busy: next }
+      })
+    }
+    const step = (from: number) => {
+      // 이미 원하는 상태인 회로는 건너뛴다
+      let k = from
+      while (k < RACKS_PER_ROW && !!get().off[`${line}:${k}`] === cut) k++
+      if (k >= RACKS_PER_ROW) return finish()
+      const key = `${line}:${k}`
+      set(({ off }) => {
+        const next = { ...off }
+        if (cut) next[key] = true
+        else delete next[key]
+        return { off: next }
+      })
+      lineTimers.set(line, setTimeout(() => step(k + 1), LINE_STEP_MS))
+    }
+    set(({ busy }) => ({ busy: { ...busy, [line]: cut ? 'off' : 'on' } }))
+    step(0)
+  },
   toggle: (hall, panel, k) =>
     set(({ off }) => {
       const key = `${hall}:${panel}:${k}`
@@ -192,16 +236,20 @@ const SWEEP = 0.16
 const BRANCH = 0.08
 /** 함체 안 전선이 꺾이는 반지름 */
 const WIRE_BEND = 0.012
-/** 전원선 다발이 함체 바닥을 뚫고 내려가는 깊이(안쪽 좌표) */
-const DROP_X = -0.07
+/**
+ * 전원선 다발이 함체 바닥을 뚫고 내려가는 깊이(안쪽 좌표). 뒤판 옆 배선 통로 바로 밑이라 함체 안에서는 곧장 내려가고,
+ * 앞(냉복도) 트레이로 가는 길은 이중마루 밑에서 잡는다.
+ */
+const DROP_X = -0.12
 
-const feedTrayZ = (i: number) => panelAt(i)[1] - PANELS[i].row.facing * 0.95
+/** 전원선 트레이는 분전반·랙 앞(냉복도) 이중마루 밑, 랙 앞면 바로 앞에 깐다 */
+const feedTrayZ = (i: number) => panelAt(i)[1] + PANELS[i].row.facing * 0.8
 
-/** 분전반에서 랙까지 가는 전원선을 열복도 위에서 내려다본다 */
+/** 분전반에서 랙까지 가는 전원선을 냉복도 위에서 내려다본다 */
 export function feedPose(hall: number, i: number): Pose {
   const [x] = panelAt(i)
   const z = feedTrayZ(i)
-  const side = -PANELS[i].row.facing
+  const side = PANELS[i].row.facing
   // 횡단 통로 위에서 트레이를 따라 앞 블록 쪽으로 비스듬히 내려다본다
   return { p: toWorld(hall, [x + 2.4, 2.9, z + side * 1.2]), t: toWorld(hall, [x - 0.6, -0.3, z]), fov: 70 }
 }
@@ -240,13 +288,13 @@ const ROUTE_BENDS = [SWEEP, SWEEP, BRANCH, BRANCH]
  * 함체 안: 흰 차단기 아래 단자에서 가는 전선이 옆벽 배선 통로(폭 2줄 × 깊이 6줄)로 가서 내려가고,
  * 바닥 위에서 가닥마다 다른 높이로 안쪽으로 꺾여 바닥판 구멍으로 빠진다. 높이를 따로 주므로 서로 겹치지 않는다.
  *
- * 함체 밖: 블록마다 6가닥 × 2단 다발로 묶어 이중마루 밑에서 열복도 트레이로 꺾은 뒤 열을 따라 깐다.
+ * 함체 밖: 블록마다 6가닥 × 2단 다발로 묶어 이중마루 밑에서 냉복도 트레이로 꺾은 뒤 열을 따라 깐다.
  * 다발 모양을 그대로 유지한 채 굽히고, 분전반에 가까운 랙부터 랙 쪽 가장자리 가닥이 하나씩 빠져 랙 바닥으로 올라간다.
  */
 function feedRoutes(i: number) {
   const p = PANELS[i]
   const [x, z] = panelAt(i)
-  const sz = -p.row.facing
+  const sz = p.row.facing
   const trayZ = feedTrayZ(i)
   const zr = z + sz * 0.42
   /** 다발이 함체 바닥을 뚫고 내려가는 홀 z: 안쪽 좌표 (DROP_X, 0)을 홀로 옮긴 자리 */
@@ -335,7 +383,7 @@ function feedGeometry(i: number) {
     flow.push(tag(fa, k, 0, la, WIRE_R * 2.2), tag(fb, k, la, lb, FEED_R * 2.6))
   }
   const t = new Batch()
-  const sz = -PANELS[i].row.facing
+  const sz = PANELS[i].row.facing
   const trayZ = feedTrayZ(i)
   const x0 = BLOCK_X0[0] * DX
   const x1 = (BLOCK_X0[BLOCK_X0.length - 1] + BLOCK) * DX
@@ -487,12 +535,38 @@ function Breakers({ hall, panel }: { hall: number; panel: number }) {
   })
 }
 
+/** 인입 배관 끝까지 친 분전반 높이 */
+const TOP = 2.7
+/** 시선이 분전반 중심에서 이 거리(m) 안으로 지나면 가린다고 본다. 함체 반 대각선(약 0.36m)에 여유를 둔다. */
+const BLOCKS = 0.5
+/**
+ * 문을 연 분전반을 볼 때 카메라(홀 좌표)와 그 분전반 사이 시선을 i번 분전반이 가로막는지.
+ * 정해 둔 정면 시점에서는 가리는 것이 없지만, 카메라가 날아오는 도중이나 시점을 돌릴 때 다른 분전반이 앞을 막는다.
+ */
+function blocksView(i: number, open: number, [cx, cy, cz]: V3) {
+  const [tx, tz] = panelAt(open)
+  const [qx, qz] = panelAt(i)
+  const [vx, vz] = [tx - cx, tz - cz]
+  const len2 = vx * vx + vz * vz
+  if (len2 < 1e-6) return false
+  const t = ((qx - cx) * vx + (qz - cz) * vz) / len2
+  if (t <= 0 || t >= 1) return false
+  // 그 자리에서 시선이 분전반 위로 지나가면 가리지 않는다
+  if (cy + t * (H / 2 - cy) > TOP) return false
+  return Math.hypot(cx + t * vx - qx, cz + t * vz - qz) < BLOCKS
+}
+
 export function Panels({ hall, open, onPick }: { hall: number; open: number; onPick(hall: number, panel: number): void }) {
   const leaves = useRef<(THREE.Group | null)[]>([])
+  const bodies = useRef<(THREE.Group | null)[]>([])
   const angle = useMemo(() => new Float32Array(PANELS.length), [])
   const still = useMemo(() => matchMedia('(prefers-reduced-motion: reduce)').matches, [])
-  useFrame((_, dt) => {
+  useFrame(({ camera }, dt) => {
+    const eye = open >= 0 ? toLocal(hall, camera.position.toArray()) : null
     for (let i = 0; i < PANELS.length; i++) {
+      // 랙이나 문을 연 분전반을 볼 때 카메라 앞을 가리는 분전반은 숨긴다
+      const body = bodies.current[i]
+      if (body) body.visible = i === open || !(panelHidden(hall, PANELS[i].row, TOP) || (eye !== null && blocksView(i, open, eye)))
       const goal = i === open ? OPEN : 0
       const a = still ? goal : angle[i] + THREE.MathUtils.clamp(goal - angle[i], -dt * 4, dt * 4)
       if (a === angle[i]) continue
@@ -512,12 +586,12 @@ export function Panels({ hall, open, onPick }: { hall: number; open: number; onP
         const hitBack = -D / 2 - 0.02
         const hitFront = isOpen ? PLATE + 0.005 : D / 2 + 0.02
         return (
-          <group key={p.id} position={[x, 0, z]} rotation-y={panelTurn(i)}>
+          <group key={p.id} ref={(g) => { bodies.current[i] = g }} position={[x, 0, z]} rotation-y={panelTurn(i)}>
             <Batched built={panelShell()} />
             <mesh
               position={[(hitBack + hitFront) / 2, H / 2, 0]}
               onClick={(e: ThreeEvent<MouseEvent>) => {
-                if (e.delta > 4 || isCut(e.point)) return
+                if (e.delta > 4 || isCut(e.point) || !e.eventObject.parent?.visible) return
                 e.stopPropagation()
                 onPick(hall, i)
               }}

@@ -1,6 +1,6 @@
 /** 랙 하나를 정면에서 볼 때 마주 보는 앞줄이 가리지 않도록 바닥 위쪽만 잘라낸다. */
 import * as THREE from 'three'
-import { DZ, RACKS } from '../model/layout'
+import { DZ, RACKS, type RowDef } from '../model/layout'
 import { materials } from './materials'
 import { toWorld, turn } from './world'
 
@@ -29,14 +29,26 @@ export function raiseCutaway(h: number) {
   if (h >= CUT_TOP) return setCutaway(null)
   above.constant = floorY + h
 }
+/** 지금 랙을 정면에서 보고 있는 홀과 그 랙의 열 */
+let cutAt: { hall: number; row: RowDef } | null = null
+/**
+ * 분전반을 숨길지. 고른 랙보다 시선 쪽 열들의 분전반은 카메라 앞을 가리므로 숨기고, 고른 랙과 같은 열의 분전반은 그대로 보인다.
+ * 잘린 부분이 바닥부터 다시 차오르면 분전반 높이(h)를 넘을 때 드러난다.
+ */
+export function panelHidden(hall: number, row: RowDef, h: number) {
+  if (!cutAt || cutAt.hall !== hall || above.constant >= floorY + h) return false
+  return (row.z - cutAt.row.z) * cutAt.row.facing > 0
+}
 export function setCutaway(at: { hall: number; rack: number } | null) {
   if (!ready) Object.values(materials()).forEach(cuttable)
   ready = true
   if (!at) {
     front.constant = above.constant = cutUniform.value.w = FAR
+    cutAt = null
     return
   }
   const { row } = RACKS[at.rack]
+  cutAt = { hall: at.hall, row }
   // 통로 폭(2칸)보다 조금 앞에서 자른다
   const edge = new THREE.Vector3(...toWorld(at.hall, [0, 0, (row.z + 1) * DZ + row.facing * 2.9 * DZ]))
   front.setFromNormalAndCoplanarPoint(new THREE.Vector3(...turn([0, 0, -row.facing])), edge)
