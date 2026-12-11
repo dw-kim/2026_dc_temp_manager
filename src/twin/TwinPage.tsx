@@ -349,14 +349,16 @@ export default function TwinPage() {
           </>
         )}
         {tab === 'rack' && focus && <RackPanel inside={inside} device={device} onDevice={pickDevice} onGo={() => go(place === 'hot' ? 'hot' : 'aisle', true)} />}
-        {tab === 'board' && (board ? (
-          <BoardPanel hall={board.hall} panel={board.panel} onRack={(rack) => openHall(board.hall, 'hall', rack)} onLook={(feeds) => cam.current?.look((feeds ? feedPose : panelPose)(board.hall, board.panel))} />
-        ) : (
-          <>
-            <p className="muted">고른 분전반이 없습니다. 3D에서 랙 열 사이 횡단 통로의 분전반을 누르면 문을 열고 랙별 분기 차단기를 보여줍니다.</p>
-            {inHall && <div className="actions"><button onClick={() => pickBoard(hall, 0)}>첫 번째 분전반 열기</button></div>}
-          </>
-        ))}
+        {tab === 'board' && (
+          <BoardList
+            level={level}
+            board={board}
+            onPick={pickBoard}
+            detail={board && (
+              <BoardPanel hall={board.hall} panel={board.panel} onRack={(rack) => openHall(board.hall, 'hall', rack)} onLook={(feeds) => cam.current?.look((feeds ? feedPose : panelPose)(board.hall, board.panel))} />
+            )}
+          />
+        )}
         {tab === 'halls' && (place === 'site' ? (
           <FloorList onOpen={openFloor} />
         ) : service ? (
@@ -579,6 +581,71 @@ const MAIN_A = 400
 /** 3상 380V, 역률 0.95에서 kW → A */
 const amps = (kw: number) => (kw * 1000) / (Math.sqrt(3) * 380 * 0.95)
 
+/**
+ * 지금 층의 구역·홀별 분전반(열마다 1대). 열 단위로 전원을 끄고 켤 수 있고,
+ * 고른 분전반은 그 자리에서 펼쳐 차단기를 보여주며 그 자리로 스크롤한다.
+ */
+function BoardList({ level, board, onPick, detail }: {
+  level: number
+  board: { hall: number; panel: number } | null
+  onPick(hall: number, panel: number): void
+  detail: ReactNode
+}) {
+  const state = useApp((s) => s.halls)
+  const off = useBreakers((s) => s.off)
+  const setLine = useBreakers((s) => s.setLine)
+  const busy = useBreakers((s) => s.busy)
+  const picked = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    picked.current?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  }, [board?.hall, board?.panel])
+  return (
+    <div className="board-list">
+      <p className="muted">분전반을 누르면 3D에서 문을 열고 랙별 분기 차단기를 보여줍니다. 전원 끄기는 그 열 랙 {RACKS_PER_ROW}대의 차단기를 모두 내립니다.</p>
+      {AREAS.map((name, a) => (
+        <section key={a}>
+          <h3>{level}층 {name}</h3>
+          {hallsIn(level, a).map(({ index: h, id, name: hallName }) => (
+            <div key={h} className="board-hall">
+              <h4>{id} {hallName}</h4>
+              {PANELS.map((p, i) => {
+                const base = p.row.index * RACKS_PER_ROW
+                let cut = 0
+                let kw = 0
+                for (let k = 0; k < RACKS_PER_ROW; k++) {
+                  if (breakerOff(off, h, i, k)) cut++
+                  else kw += state[h].snap.rackKw[base + k]
+                }
+                const dead = cut === RACKS_PER_ROW
+                const now = board?.hall === h && board.panel === i
+                /** 순서대로 끄거나 켜는 중이면 그 방향. 누르면 반대 방향으로 돌린다. */
+                const going = busy[`${h}:${i}`]
+                const cutNext = going ? going === 'on' : !dead
+                const status = going === 'off' ? `끄는 중 ${cut}/${RACKS_PER_ROW}`
+                  : going === 'on' ? `켜는 중 ${RACKS_PER_ROW - cut}/${RACKS_PER_ROW}`
+                  : dead ? '전원 꺼짐' : cut ? `${cut}회로 차단` : '정상'
+                return (
+                  <div key={i} ref={now ? picked : undefined} className={now ? 'board-row now' : 'board-row'}>
+                    <div className="line">
+                      <button className="link name" aria-expanded={now} onClick={() => onPick(h, i)}>{p.id}</button>
+                      <span className={going ? 'busy' : cut ? 'off' : 'ok'} aria-live="polite">{status}</span>
+                      <span className="kw">{kw.toFixed(1)}kW</span>
+                      <button className={cutNext ? 'power' : 'power off'} aria-label={`${id} ${p.id} 전원 ${cutNext ? '끄기' : '켜기'}`} onClick={() => setLine(h, i, cutNext)}>
+                        {cutNext ? '전원 끄기' : '전원 켜기'}
+                      </button>
+                    </div>
+                    {now && <div className="board-detail">{detail}</div>}
+                  </div>
+                )
+              })}
+            </div>
+          ))}
+        </section>
+      ))}
+    </div>
+  )
+}
+
 /** 문을 연 분전반: 주차단기와 그 열 랙 24대의 분기 차단기 부하 */
 function BoardPanel({ hall, panel, onRack, onLook }: { hall: number; panel: number; onRack(rack: number): void; onLook(feeds: boolean): void }) {
   const snap = useApp((s) => s.halls[hall].snap)
@@ -594,7 +661,6 @@ function BoardPanel({ hall, panel, onRack, onLook }: { hall: number; panel: numb
   const main = amps(total)
   return (
     <>
-      <h2>{HALLS[hall].id} {p.id}</h2>
       <div className="facts">
         <dl>
           <dt>주차단기</dt>
@@ -609,7 +675,7 @@ function BoardPanel({ hall, panel, onRack, onLook }: { hall: number; panel: numb
         <button onClick={() => onLook(false)}>분전반 속 보기</button>
         <button onClick={() => onLook(true)}>랙까지 전원선 보기</button>
       </div>
-      <p className="muted">전원선은 분전반 바닥에서 이중마루 밑으로 내려가 열복도 밑 트레이를 타고 각 랙 바닥으로 들어갑니다. 분전반을 연 동안은 이중마루를 투시합니다.</p>
+      <p className="muted">전원선은 분전반 바닥에서 이중마루 밑으로 내려가 분전반 앞 냉복도 밑 트레이를 타고 각 랙 바닥으로 들어갑니다. 분전반을 연 동안은 이중마루를 투시합니다.</p>
       <p className="muted">흰 차단기 24개가 랙 24대에 하나씩 물립니다. 앞 블록 {RACKS[racks[0]].id}~{RACKS[racks[racks.length / 2 - 1]].id} 쪽 두 줄은 앞 블록, 반대쪽 두 줄은 뒤 블록 {RACKS[racks[racks.length / 2]].id}~{RACKS[racks[racks.length - 1]].id}이고, 윗단일수록 분전반에 가까운 랙입니다. 3D에서 차단기를 누르거나 아래 표의 상태를 눌러 켜고 끌 수 있고, 끈 회로의 전원선은 빨갛게 바뀝니다. 랙을 누르면 그 랙으로 갑니다.</p>
       <table className="breakers">
         <thead><tr><th>회로</th><th>랙</th><th>상태</th><th>전력</th><th>전류</th><th>부하</th></tr></thead>

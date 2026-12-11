@@ -648,6 +648,25 @@ button.best:disabled, span.best { border-color: transparent; background: none; c
 .chip { padding: 2px 8px; font-size: 12px; border: 1px solid var(--line-2); border-radius: 12px; background: none; color: var(--ink-2); line-height: 1.5; }
 .chip[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .chip.dim:not([aria-pressed='true']) { opacity: 0.45; }
+/* 분전반 탭: 층 → 구역 → 홀 → 분전반(열) */
+.board-list { display: grid; gap: 14px; font-size: 13px; }
+.board-list section { display: grid; gap: 10px; }
+.board-list h3 { padding: 4px 8px; border-radius: 4px; background: var(--surface-3); font-size: 14px; }
+.board-hall { display: grid; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px 4px; }
+.board-hall h4 { margin: 0 0 4px; font-size: 13px; color: var(--ink-1); }
+/* 위쪽 여백은 고정된 탭에 가려지지 않게 한다 */
+.board-row { border-top: 1px solid var(--line); scroll-margin: 58px 0 14px; }
+.board-row .line { display: grid; grid-template-columns: 1fr auto 64px auto; gap: 8px; align-items: center; padding: 4px 0; }
+.board-row .name { justify-self: start; font-weight: 600; }
+.board-row .ok { color: #2f9e5b; font-size: 12px; }
+.board-row .off { color: #d64545; font-size: 12px; font-weight: 600; }
+.board-row .busy { color: #e0a020; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.board-row .kw { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.board-row .power { padding: 1px 8px; font-size: 12px; white-space: nowrap; }
+.board-row .power.off { background: #4d1c1d; border-color: var(--critical); color: #fff; }
+.board-row.now { margin: 0 -8px; padding: 0 8px 8px; background: var(--surface-3); border-radius: 4px; }
+.board-row.now .name { color: var(--accent); }
+.board-detail { display: grid; gap: 8px; padding-top: 4px; }
 .twin .breakers { margin-top: 8px; }
 .twin .breakers th, .twin .breakers td { padding: 3px 4px; text-align: right; }
 .twin .breakers th:nth-child(-n+2), .twin .breakers td:nth-child(-n+2) { text-align: left; }
